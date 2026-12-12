@@ -337,6 +337,8 @@ export function recordTestVerification(file, {
   result,
   evidence = [],
   actor = 'verifier',
+  coverage = null,
+  expectedRevision = null,
 } = {}) {
   if (!['passed', 'blocked', 'manual_required'].includes(result)) {
     throw new Error(`[cc-nexs] invalid verification result: ${result}`);
@@ -349,6 +351,7 @@ export function recordTestVerification(file, {
   if (attempt !== testDelivery.attempts.at(-1)) {
     throw new Error('[cc-nexs] only the latest test release attempt may be verified');
   }
+  if (expectedRevision !== null && progress.revision !== expectedRevision) throw new Error('[cc-nexs] stale progress revision while recording test verification');
   const previousResult = attempt.verification?.result || null;
   const duplicateBlocked = result === 'blocked' && previousResult === 'blocked' && attempt.status === 'failed';
   if (!['succeeded', 'deployed_needs_manual_verification'].includes(attempt.status) && !duplicateBlocked) {
@@ -356,6 +359,9 @@ export function recordTestVerification(file, {
   }
   if (result === 'passed') assertDeferredChecksClosed(progress, attempt, evidence);
   attempt.verification = { result, evidence, recorded_at: new Date().toISOString() };
+  const scopeHash = progress.mode === 'hotfix' ? progress.hotfix?.scope_binding?.hotfix_scope_sha256 : progress.gates?.plan?.binding?.combined_sha256;
+  if (scopeHash) attempt.verification.scope_sha256 = scopeHash;
+  if (coverage) attempt.verification.coverage = coverage;
   if (result === 'passed') {
     attempt.status = 'verified';
     testDelivery.status = 'verified';
@@ -570,6 +576,26 @@ export function recordRepositoryAssignments(file, assignments, { workspaceRoot, 
   return progress;
 }
 
+// Before full diffs were stored, each commit replaced candidate.paths with its own
+// staged files. Keep historical paths in the risk decision until the next Git diff
+// establishes exactly which changes (including reversions) remain in the candidate.
+export function candidatePaths(progress, repository) {
+  const candidate = progress.repositories?.[repository]?.candidate;
+  if (!candidate) return [];
+  if (candidate.paths_base) return candidate.paths;
+  const paths = new Set(candidate.paths || []);
+  for (const event of progress.events || []) {
+    if (event.data?.repository !== repository || !['repository.candidate_recorded', 'repository.candidate_prepared'].includes(event.type)) continue;
+    for (const path of event.data.paths || []) paths.add(path);
+  }
+  return [...paths];
+}
+
+function candidateFiles(progress, repository, candidate) {
+  if (candidate.baseCommit && Array.isArray(candidate.paths)) return { paths: candidate.paths, paths_base: candidate.baseCommit };
+  return { paths: [...new Set([...candidatePaths(progress, repository), ...candidate.staged])] };
+}
+
 export function recordRepositoryCandidate(file, repository, candidate, { expectedRevision = null } = {}) {
   const progress = readProgressV2(file);
   if (expectedRevision !== null && progress.revision !== expectedRevision) {
@@ -580,7 +606,7 @@ export function recordRepositoryCandidate(file, repository, candidate, { expecte
   progress.repositories[repository].candidate = {
     commit: candidate.commit,
     ref: candidate.candidateRef,
-    paths: candidate.staged,
+    ...candidateFiles(progress, repository, candidate),
   };
   invalidateLeanCandidateEvidence(progress);
   const timestamp = new Date().toISOString();
@@ -610,7 +636,7 @@ export function recordRepositoryCandidatePrepared(file, repository, candidate, {
   progress.repositories[repository].candidate = {
     commit: null,
     ref: candidate.candidateRef,
-    paths: candidate.staged,
+    ...candidateFiles(progress, repository, candidate),
   };
   // The final docs candidate archives a released task; its code evidence and
   // release approval are the record being archived, not stale evidence.
@@ -648,7 +674,7 @@ function invalidateLeanCandidateEvidence(progress) {
 const LEAN_SCOPE_RETURN_STATES = new Set(['LOCAL_VERIFY_FAILED', 'LOCAL_REVERIFY_FAILED', 'TEST_MERGE_CONFLICT', 'TEST_VERIFY_FAILED']);
 
 const AMENDMENT_STATES = new Set([
-  'IMPLEMENTING', 'LOCAL_VERIFY_FAILED', 'LOCAL_REVERIFY_FAILED', 'REVIEW_FIXING',
+  'PLAN_APPROVED', 'IMPLEMENTING', 'LOCAL_VERIFY_FAILED', 'LOCAL_REVERIFY_FAILED', 'REVIEW_FIXING',
   'TEST_MERGE_CONFLICT', 'TEST_VERIFY_FAILED', 'TEST_FIXING',
 ]);
 
@@ -886,7 +912,7 @@ export function recordHotfixBoundaryEvidence(file, {
   return progress;
 }
 
-// Gateway A requires an independent plan review bound to the exact plan hash being approved.
+// Gateway A requires a review disposition bound to the exact plan hash being approved.
 // Only a blocked first round returns to the Planner; every later result goes to Gateway A,
 // so a plan edited at the gate can be re-reviewed without reopening the revision loop.
 export function recordPlanReview(file, {
@@ -914,7 +940,7 @@ export function recordPlanReview(file, {
     throw new Error(`[cc-nexs] stale progress revision: expected ${expectedRevision}, found ${progress.revision}`);
   }
   if (progress.mode !== 'lean') throw new Error('[cc-nexs] plan review applies to Lean only');
-  if (!['PLANNING', 'PLAN_REVIEWING', 'PLAN_PENDING_HUMAN'].includes(progress.state)) {
+  if (!['PLANNING', 'PLAN_REVIEWING', 'PARSE_PLAN_REVIEW', 'PLAN_PENDING_HUMAN'].includes(progress.state)) {
     throw new Error(`[cc-nexs] plan review requires PLANNING, PLAN_REVIEWING, or PLAN_PENDING_HUMAN, found ${progress.state}`);
   }
   const rounds = (progress.plan_review?.rounds || 0) + (status === 'skipped' ? 0 : 1);

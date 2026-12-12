@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 
 import { resolveFeatureProgress } from './approval-command.mjs';
 import { loadConfig, loadWorkspaceConfig } from './config-loader.mjs';
+import { configuredPluginRoot } from './config-root.mjs';
 import { resolveCandidateCommit } from './git-custodian.mjs';
 import { readProgressV2 } from './progress-v2.mjs';
 
@@ -47,12 +48,7 @@ export function resolveCandidateContext({ cwd = process.cwd(), featureId, progre
 }
 
 export function loadCandidateConfig(workspaceRoot) {
-  const pluginRoot = process.env.CC_NEXS_PLUGIN_ROOT
-    || process.env.CLAUDE_PLUGIN_ROOT
-    || process.env.CODEX_PLUGIN_ROOT
-    || process.env.PLUGIN_ROOT
-    || null;
-  return loadConfig({ projectRoot: workspaceRoot, ...(pluginRoot && { presetRoot: pluginRoot }) });
+  return loadConfig({ projectRoot: workspaceRoot, presetRoot: configuredPluginRoot() });
 }
 
 export function findWorkspaceRoot(cwd, progressFile = null) {

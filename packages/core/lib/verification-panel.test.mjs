@@ -42,6 +42,14 @@ test('a check no Verifier could run becomes one concrete human-input blocker', (
   assert.doesNotThrow(() => assertVerificationBlocker(asked.status, asked.evidence));
 });
 
+test('a manual panel cannot drop evidence requirements for a claimed pre-existing defect', () => {
+  const panel = mergeVerifierResults([
+    verifier('v1', [pass('TV-001')]),
+    verifier('v2', [notRun('TV-002', { cause: 'pre_existing_defect', required_input: 'working data', resume_action: 'retry' })]),
+  ], { requiredChecks, strategy: 'complementary' });
+  assert.throws(() => assertVerificationBlocker(panel.status, panel.evidence), /pre_existing_defect requires/);
+});
+
 test('the panel result must come from exactly the configured Verifiers and cover every check', () => {
   const panel = resolveVerifyPanel({ panel: { claude: [{ id: 'v1' }, { id: 'v2', profile: 'acceptance' }] } }, 'claude');
   assert.deepEqual(panel.map((item) => item.id), ['v1', 'v2']);
@@ -51,4 +59,26 @@ test('the panel result must come from exactly the configured Verifiers and cover
     /the verification panel is v1, v2; got results from v1, v3/);
   assert.throws(() => mergeVerifierResults([verifier('v1', [pass('TV-001')]), verifier('v2', [pass('TV-001'), pass('TV-002')])], { requiredChecks }), /v1 did not report TV-002/);
   assert.throws(() => mergeVerifierResults([verifier('v1', [pass('TV-001'), { check: 'TV-002', result: 'passed' }]), verifier('v2', [pass('TV-001'), pass('TV-002')])], { requiredChecks }), /passed needs proof/);
+});
+
+test('complementary panels cover the union of assigned checks without losing failure confirmation', () => {
+  const options = { requiredChecks, strategy: 'complementary' };
+  const calls = [verifier('v1', [pass('TV-001')]), verifier('v2', [pass('TV-002')])];
+  const merged = mergeVerifierResults(calls, options);
+  assert.equal(merged.status, 'passed');
+  assert.deepEqual(merged.rows.map((row) => row.entries.length), [1, 1]);
+  assert.match(renderPanelVerification({ attemptId: 'test-release-1', ...merged }), /TV-002 \| — \| passed: journey ok/);
+  assert.throws(() => mergeVerifierResults(calls, { ...options, requiredChecks: [...requiredChecks, 'LV-003'] }), /no Verifier reported LV-003/);
+  assert.throws(() => mergeVerifierResults(calls, { ...options, strategy: 'unknown' }), /verify.strategy/);
+  calls[1].checks = [fail('TV-002')];
+  assert.throws(() => mergeVerifierResults(calls, options), /rerun these checks/);
+  assert.equal(mergeVerifierResults(calls, { ...options, confirmations: [{ ...fail('TV-002'), verifier: 'v1' }] }).status, 'blocked');
+});
+
+test('a repeated, unplanned or inspection-only check cannot hide a real failure', () => {
+  const results = [verifier('v1', requiredChecks.map((id) => pass(id))), verifier('v2', requiredChecks.map((id) => pass(id)))];
+  const check = (extra) => mergeVerifierResults([results[0], verifier('v2', [...results[1].checks, extra])], { requiredChecks });
+  assert.throws(() => check(fail('TV-002')), /duplicate result/);
+  assert.throws(() => check(fail('sdk-probe')), /rerun these checks.*sdk-probe/);
+  assert.throws(() => check(pass('sdk-probe', 'N/A-by-inspection: reviewed v1')), /fresh environment/);
 });

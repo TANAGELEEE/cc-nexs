@@ -11,7 +11,7 @@ import { readDocsVerifyGuide, readVerifyGuide, readWorkspaceVerifyGuide, workspa
 const shard = (name, result, checks) => ({ shard: name, result, checks, evidence: checks.map((check) => ({ check, result: result === 'blocked' ? 'failed' : 'passed', proof: `${check} proof` })) });
 
 test('acceptance checks come from the TV rows of the approval scope', () => {
-  assert.deepEqual(acceptanceCheckIds('| TV-001 | AC-001 | open | ok |\n| TV-002 | AC-002 | x | y |\n| LV-001 | AC-001 |\n| TV-001 | dup |'), ['TV-001', 'TV-002']);
+  assert.deepEqual(acceptanceCheckIds('| TV-001 | AC-001 | open | ok |\n| TV-002 | AC-002 | x | y |\n| LV-001 | AC-001 |\n| TV-001 | dup |\n| TV-002b | split |'), ['TV-001', 'TV-002', 'TV-002b']);
 });
 
 test('shard results merge into one conclusion that any blocked shard decides', () => {
@@ -29,6 +29,11 @@ test('shard results fail closed on gaps, duplicates, and unreported checks', () 
   assert.throws(() => mergeShardResults([shard('web', 'passed', ['TV-001']), shard('api', 'passed', ['probe:F-1'])], { requiredChecks: required }), /no shard was assigned TV-002/);
   assert.throws(() => mergeShardResults([shard('web', 'passed', ['TV-001']), shard('web', 'passed', ['TV-002'])], { requiredChecks: required }), /duplicate shard: web/);
   assert.throws(() => mergeShardResults([shard('web', 'passed', ['TV-001']), { ...shard('api', 'passed', ['TV-002']), checks: ['TV-002', 'TV-009'] }], { requiredChecks: required }), /api has no evidence for TV-009/);
+  const manual = { ...shard('web', 'manual_required', ['TV-001']), evidence: [{ check: 'TV-002', type: 'human_input_required' }] };
+  assert.throws(() => mergeShardResults([manual, shard('api', 'passed', ['TV-002'])]), /unassigned check/);
+  const duplicate = shard('web', 'passed', ['TV-001']);
+  duplicate.evidence.push(duplicate.evidence[0]);
+  assert.throws(() => mergeShardResults([duplicate, shard('api', 'passed', ['TV-002'])]), /duplicate result/);
   assert.throws(() => mergeShardResults([shard('web', 'ok', ['TV-001']), shard('api', 'passed', ['TV-002'])]), /must be passed, blocked, or manual_required/);
 });
 

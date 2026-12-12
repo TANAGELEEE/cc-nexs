@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { hotfixScopeBinding } from './hotfix-contract.mjs';
+import { planApprovalBinding } from './plan-contract.mjs';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -129,4 +132,140 @@ test('events no controller writes are reported', () => {
   assert.deepEqual(unrecognizedEvents({ events }), []);
   assert.deepEqual(unrecognizedEvents({ events: [...events, { type: 'hotfix.review_accepted' }, { type: 'delivery.test.priority_repair_authorized' }, { type: 'runtime.migrated' }] }),
     ['hotfix.review_accepted', 'delivery.test.priority_repair_authorized', 'runtime.migrated']);
+});
+
+function routedFixture(t, { hotfix = false } = {}) {
+  const { root, docs } = fixture(progress => {
+    progress.mode = hotfix ? 'hotfix' : 'lean';
+    progress.state = hotfix ? 'HOTFIX_IMPLEMENTING' : 'IMPLEMENTING';
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, '.cc-nexs', 'workspace.yml'), 'version: 1\nrepositories:\n  - id: api\n    path: api\n    base_branch: main\n    test_branch: test\n');
+  const api = join(root, 'api');
+  mkdirSync(api);
+  const git = (...args) => execFileSync('git', args, { cwd: api, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'feature/demo');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('commit', '--allow-empty', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(api, 'app.js'), 'const a = 1;\n');
+  git('add', 'app.js');
+  git('commit', '-m', 'implementation');
+  const commit = git('rev-parse', 'HEAD');
+  const ref = 'refs/cc-nexs/candidates/51-snapshot/api';
+  git('update-ref', ref, commit);
+  const file = join(docs, 'progress.json');
+  const p = readProgressV2(file);
+  p.repositories.api = { branch: 'feature/demo', worktree: 'api', base_branch: 'main', base_commit: base, candidate: { ref, commit, paths: ['app.js'] } };
+  const matrix = '| Check | AC | Type | Command |\n|---|---|---|---|\n| LV-001 | AC-001 | unit | node test |';
+  if (hotfix) {
+    writeFileSync(join(docs, 'hotfix.md'), [
+      '<!-- HOTFIX-SCOPE START -->', '- severity: P2', '- related_feature: -', '- intended_paths: app.js',
+      '- acceptance_contract_change: no', '- api_contract_change: no', '- database_schema_change: no',
+      '- permission_model_change: no', '- broad_refactor: no', matrix, '<!-- HOTFIX-SCOPE END -->',
+    ].join('\n'));
+    p.hotfix = { severity: 'P2', related_feature: null, scope_binding: hotfixScopeBinding(docs), review_required: false };
+  } else {
+    writeFileSync(join(docs, 'requirements.md'), '# Requirements\n- AC-001\n');
+    writeFileSync(join(docs, 'plan.md'), [
+      '<!-- APPROVAL-SCOPE START -->', '- risk_tier: high', '- delivery_lane: standard',
+      '- test_delivery.api: deploy', matrix, '<!-- APPROVAL-SCOPE END -->',
+    ].join('\n'));
+    p.gates.plan = { approved: true, binding: planApprovalBinding(docs) };
+  }
+  writeProgressV2(file, p);
+  const run = (command, ...args) => withPluginRoot(root, () =>
+    runCcNexsCommand([command, '51', '--progress', file, ...args], { cwd: root }));
+  const verify = (ok = true, ...flags) => run('verify-local', ok ? '--passed' : '--failed', '--evidence-json',
+    JSON.stringify({ check: 'LV-001', command: 'node test', proof: 'result', result: ok ? 'passed' : 'failed', exit_code: ok ? 0 : 1 }), ...flags);
+  return { file, run, verify, moveRef: () => git('update-ref', ref, base) };
+}
+
+test('next consumes recorded facts, stops for independent review, manual deploy and Gateway B', t => {
+  const { file, run, verify } = routedFixture(t);
+  const local = verify(true, '--advance').route;
+  assert.deepEqual(local.advanced, ['LOCAL_VERIFYING']);
+  assert.equal(local.next.action, 'review_candidate');
+  assert.match(run('review-panel').brief_inputs.role_file, /lean-reviewer\.md$/);
+  run('advance', '--from', 'LOCAL_VERIFYING', '--to', 'CONSOLIDATED_REVIEW');
+  assert.throws(() => run('advance', '--from', 'CONSOLIDATED_REVIEW', '--to', 'PARSE_CONSOLIDATED_REVIEW'), /record-review/);
+  assert.equal(run('next').next.action, 'record_review');
+  const manual = run('record-review', '--passed', '--advance', '--no-auto-test-release').route;
+  assert.deepEqual(manual.advanced, ['PARSE_CONSOLIDATED_REVIEW', 'CANDIDATE_READY', 'TEST_RELEASE']);
+  assert.equal(manual.next.action, 'await_deploy_approval');
+  assert.equal(manual.next.stop, true);
+  const resumed = run('next');
+  assert.deepEqual(resumed.advanced, []);
+  assert.equal(resumed.revision, manual.revision);
+  assert.equal(resumed.next.action, 'release_test');
+  const p = readProgressV2(file);
+  assert.deepEqual(p.delivery.test.attempts, []);
+  p.delivery.test.status = 'verified';
+  const attempt = {
+    id: 'test-release-1', fingerprint: p.local_verification.candidate_fingerprint,
+    status: 'verified', deployment: { environment: 'test' }, environment_revision: { api: 'sha' },
+    verification: { result: 'passed' }, invalidated_at: '2026-06-30',
+  };
+  p.delivery.test.attempts = [attempt];
+  writeProgressV2(file, p);
+  assert.throws(() => run('next'), /record test verification/);
+  delete attempt.invalidated_at;
+  writeProgressV2(file, p);
+  const gate = run('next');
+  assert.deepEqual(gate.advanced, ['TEST_VERIFIED', 'RELEASE_PENDING_HUMAN']);
+  assert.equal(gate.next.action, 'await_release_approval');
+  assert.equal(gate.input.workflow.release_approved, false);
+  assert.equal(run('next').revision, gate.revision);
+});
+
+test('legacy parse states can bind an outstanding result without recovery or skipping blockers', t => {
+  const { file, run, verify } = routedFixture(t);
+  verify(true, '--advance');
+  const p = readProgressV2(file);
+  p.state = 'PARSE_CONSOLIDATED_REVIEW';
+  writeProgressV2(file, p);
+  assert.match(run('next').hint, /record-review 51/);
+  const result = run('record-review', '--blocked', '--finding', 'P1: regression', '--advance').route;
+  assert.deepEqual(result.advanced, ['CONSOLIDATED_REVIEW_BLOCKED']);
+  assert.equal(result.next.action, 'fix_review');
+});
+
+test('a repair needing its first Review cannot substitute a delta for the full candidate', t => {
+  const { file, run, verify } = routedFixture(t);
+  const progress = readProgressV2(file);
+  progress.state = 'TEST_FIXING';
+  writeProgressV2(file, progress);
+  const local = verify(true, '--advance').route;
+  assert.equal(local.input.state, 'LOCAL_REVERIFYING');
+  assert.equal(local.next.action, 'review_candidate');
+  assert.throws(() => run('record-review', '--closure', '--passed'), /no reviewed baseline/);
+  const reviewed = run('record-review', '--passed', '--advance').route;
+  assert.equal(reviewed.input.state, 'TEST_RELEASE');
+  assert.equal(readProgressV2(file).review.closure_attempts, 0);
+});
+
+test('hotfix without required review has no pending review or implicit deployment', t => {
+  const { verify } = routedFixture(t, { hotfix: true });
+  const status = verify(true, '--advance', '--no-auto-test-release').route;
+  assert.deepEqual(status.advanced, ['HOTFIX_IMPLEMENTED', 'HOTFIX_LOCAL_VERIFYING', 'HOTFIX_CANDIDATE_READY', 'HOTFIX_TEST_RELEASE']);
+  assert.equal(status.milestones.find(row => row.id === 'review').status, 'skipped');
+  assert.equal(status.next.action, 'await_deploy_approval');
+});
+
+for (const hotfix of [false, true]) {
+  test(`local failures stop for repair in ${hotfix ? 'Hotfix' : 'Lean'}`, t => {
+    const { verify } = routedFixture(t, { hotfix });
+    const status = verify(false, '--advance').route;
+    assert.equal(status.input.state, hotfix ? 'HOTFIX_LOCAL_VERIFY_FAILED' : 'LOCAL_VERIFY_FAILED');
+    assert.equal(status.next.action, 'fix_local');
+  });
+}
+
+test('next refuses stale local evidence after a ref moves', t => {
+  const { file, verify, moveRef, run } = routedFixture(t);
+  verify();
+  moveRef();
+  assert.throws(() => run('next'), /current candidate refs|candidate.*match/);
+  assert.equal(readProgressV2(file).state, 'IMPLEMENTING');
 });

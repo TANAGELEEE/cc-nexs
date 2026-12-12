@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveCandidateContext } from './candidate-context.mjs';
-import { prepareFeatureForMerge } from './git-custodian.mjs';
+import { candidateDiff, prepareFeatureForMerge } from './git-custodian.mjs';
 import { gitIdentityEnv, resolveGitIdentity } from './git-identity.mjs';
 import { acquireTestReleaseLock } from './test-release.mjs';
 import { appendProgressEvent, readProgressV2, recordRepositoryCandidatePrepared } from './progress-v2.mjs';
@@ -67,7 +67,8 @@ export function finishBaseSync({ cwd = process.cwd(), featureId, progressPath = 
       git(target.repository.absolute_path, ['update-ref', candidateRef, head]);
       recordRepositoryCandidatePrepared(context.progressFile, item.repository, {
         candidateRef,
-        staged: [...new Set([...(target.assignment.candidate.paths || []), ...staged])],
+        staged,
+        ...candidateDiff(target.repository.absolute_path, item.baseCommit, head),
       });
       results.push({ repository: item.repository, head, resolved: staged });
     }
@@ -113,6 +114,7 @@ export function syncReleaseBase(options) {
       results.push({ repository: item.id, ...result });
       recordRepositoryCandidatePrepared(context.progressFile, item.id, {
         candidateRef: item.assignment.candidate.ref, staged: item.assignment.candidate.paths || [],
+        ...(result.status !== 'conflicts' && candidateDiff(item.repository.absolute_path, result.baseCommit, result.head)),
       });
     }
     const conflicts = results.some(item => item.status === 'conflicts');

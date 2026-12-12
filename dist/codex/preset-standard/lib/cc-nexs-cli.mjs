@@ -12,11 +12,12 @@ import { preflightBaseRelease, runBaseRelease } from './base-release.mjs';
 import { finalizeDocs } from './docs-finalize.mjs';
 import { reconcileTask } from './task-reconcile.mjs';
 import { taskStats, workspaceStats } from './task-stats.mjs';
-import { candidateVerifyGuides } from './verify-guide.mjs';
+import { candidateVerifyGuides, planningEnvironment } from './verify-guide.mjs';
 import { browserProviderStatus, testAccount } from './test-session.mjs';
 import { runHeavy } from './heavy-slots.mjs';
 import { shareProgress } from './progress-share.mjs';
 import { assertHotfixCandidate, startHotfix } from './hotfix-control.mjs';
+import { initializeLean } from './lean-init.mjs';
 import { initializeHotfix } from './hotfix-init.mjs';
 import { reviseHotfix } from './hotfix-revision.mjs';
 import { runLocalVerification } from './local-verify.mjs';
@@ -32,7 +33,7 @@ import { dispatchRoles, recordDispatchResult } from './dispatch.mjs';
 import { modelGateway } from './model-gateway.mjs';
 import { recordPanelReviewer, reviewPanelStatus, runPanelReviewer } from './review-panel.mjs';
 import { formatInventory, reclaimWorktrees } from './worktree-reclaim.mjs';
-import { advanceFeatureState, featureStatus, recordDerivedBinding } from './workflow-snapshot.mjs';
+import { advanceFeatureState, advanceReadySteps, featureStatus, recordDerivedBinding } from './workflow-snapshot.mjs';
 
 export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
   const [command, ...args] = argv;
@@ -57,6 +58,8 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
     }
     return reclaimWorktrees({ cwd, ...options });
   }
+  if (command === 'next') return advanceReadySteps({ cwd, ...parseStatusOptions(args) });
+  if (command === 'environment') return planningEnvironment({ cwd, ...parseFeatureOptions(args) });
   if (command === 'status') return featureStatus({ cwd, ...parseStatusOptions(args) });
   if (command === 'reconcile') {
     const confirmAt = args.findIndex((token) => token === '--confirm' || token.startsWith('--confirm='));
@@ -95,8 +98,9 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
     if (args.includes('--all')) return workspaceStats({ cwd, ...parseWorkspaceStatsOptions(args) });
     return taskStats({ cwd, ...parseFeatureOptions(args) });
   }
-  if (command === 'init-hotfix') return initializeHotfix({ cwd, ...parseHotfixLifecycleOptions(args, true) });
-  if (command === 'revise-hotfix') return reviseHotfix({ cwd, ...parseHotfixLifecycleOptions(args, false) });
+  if (command === 'init-lean') return initializeLean({ cwd, ...parseLifecycleOptions(args, command) });
+  if (command === 'init-hotfix') return initializeHotfix({ cwd, ...parseLifecycleOptions(args, command) });
+  if (command === 'revise-hotfix') return reviseHotfix({ cwd, ...parseLifecycleOptions(args, command) });
   if (command === 'release-test') {
     const { wait, waitMinutes, ...options } = parseReleaseOptions(args);
     return wait ? waitForTestRelease({ cwd, ...options, ...(waitMinutes && { waitMinutes }) }) : runTestRelease({ cwd, ...options });
@@ -119,15 +123,16 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
   if (command === 'base-preflight') return preflightBaseRelease({ cwd, ...parseFeatureOptions(args) });
   if (command === 'finalize-docs') return finalizeDocs({ cwd, ...parseFeatureOptions(args) });
   if (command === 'verify-local') {
-    return runLocalVerification({ cwd, ...parseLocalVerificationOptions(args) });
+    return recordAndAdvance(runLocalVerification, cwd, parseLocalVerificationOptions(args));
   }
   if (command === 'record-review') {
     const options = parseReviewOptions(args);
     if (options.status === 'skipped') throw new Error('record-review does not accept --skipped; only a plan review may be skipped');
-    return recordLeanReview({ cwd, ...options });
+    return recordAndAdvance(recordLeanReview, cwd, options);
   }
   if (command === 'record-plan-review') {
     const options = parseReviewOptions(args);
+    if (options.advance || options.noAutoTestRelease) throw new Error('record-plan-review already routes the plan');
     if (options.closure || options.gatewayBDelta) throw new Error('record-plan-review does not accept delta review flags');
     if (options.documentFindings) throw new Error('record-plan-review does not accept --document-findings');
     return recordLeanPlanReview({ cwd, featureId: options.featureId, progressPath: options.progressPath, status: options.status, blockingFindings: options.blockingFindings, reason: options.reason });
@@ -145,7 +150,7 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
   }
   if (command === 'verify-panel') return verifyPanelStatus({ cwd, ...parseReviewerOptions(args) });
   if (command === 'record-test-verification') {
-    return recordEnvironmentVerification({ cwd, ...parseTestVerificationOptions(args) });
+    return recordAndAdvance(recordEnvironmentVerification, cwd, parseTestVerificationOptions(args));
   }
   if (command === 'render-plan') {
     return renderLeanPlan({ cwd, ...parseFeatureOptions(args) });
@@ -166,24 +171,50 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
   return approveFeatureGate({ cwd, gate, ...options });
 }
 
-function parseHotfixLifecycleOptions(args, initialize) {
-  const fields = initialize
+// Bind evidence first. A resume can finish routing it without replaying the action.
+function recordAndAdvance(record, cwd, options) {
+  const { advance, noAutoTestRelease, ...input } = options;
+  if (noAutoTestRelease && !advance) throw new Error('--no-auto-test-release requires --advance here');
+  if (advance && input.preflightOnly) throw new Error('--preflight cannot advance the workflow');
+  const result = record({ cwd, ...input });
+  if (!advance) return result;
+  try {
+    const route = advanceReadySteps({ cwd, featureId: input.featureId, progressPath: input.progressPath, noAutoTestRelease });
+    return { ...result, route };
+  } catch (error) {
+    throw new Error(`[cc-nexs] Evidence recorded. Resume with next ${input.featureId} instead of recording again. ${error.message}`);
+  }
+}
+
+function parseLifecycleOptions(args, command) {
+  const initialize = command !== 'revise-hotfix';
+  const fields = command === 'init-lean'
+    ? { '--description': 'description', '--id': 'featureId', '--repos': 'repositoryIds', '--risk-tier': 'riskTier' }
+    : initialize
     ? { '--description': 'description', '--bug-key': 'bugKey', '--related': 'relatedFeature', '--repos': 'repositoryIds', '--bug-file': 'bugFile' }
     : { '--reason': 'reason', '--authorization-evidence': 'authorizationEvidence', '--progress': 'progressPath' };
   const options = {};
   const positional = [];
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i];
+    if (command === 'init-lean' && token === '--auto-plan') {
+      if (options.autoPlan) throw new Error('duplicate --auto-plan');
+      options.autoPlan = true;
+      continue;
+    }
     if (!initialize && token === '--promote-lean') { options.promoteLean = true; continue; }
     const equals = token.indexOf('=');
     const flag = equals < 0 ? token : token.slice(0, equals);
-    if (fields[flag]) {
+    if (Object.hasOwn(fields, flag)) {
+      if (command === 'init-lean' && Object.hasOwn(options, fields[flag])) throw new Error(`duplicate ${flag}`);
       const value = equals < 0 ? requireValue(args, ++i, flag) : token.slice(equals + 1);
-      options[fields[flag]] = flag === '--repos' ? value.split(',').filter(Boolean) : value;
+      if (!value.trim()) throw new Error(`${flag} requires a value`);
+      options[fields[flag]] = flag === '--repos' ? value.split(',').map((id) => id.trim()).filter(Boolean) : value;
+      if (flag === '--repos' && !options.repositoryIds.length) throw new Error('--repos requires repository ids');
     } else if (token.startsWith('-')) throw new Error(`unknown option: ${token}`);
     else positional.push(token);
   }
-  if (positional.length !== 1) throw new Error(initialize ? 'init-hotfix requires one slug' : 'revise-hotfix requires one BUG key');
+  if (positional.length !== 1) throw new Error(initialize ? `${command} requires one slug` : 'revise-hotfix requires one BUG key');
   options[initialize ? 'slug' : 'featureId'] = positional[0];
   return options;
 }
@@ -212,6 +243,8 @@ function parseTestVerificationOptions(args) {
   const options = { featureId: null, progressPath: null, status: null, attemptId: null, evidence: [], shards: [], verifiers: [], confirmations: [] };
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
+    if (token === '--advance') { options.advance = true; continue; }
+    if (token === '--no-auto-test-release') { options.noAutoTestRelease = true; continue; }
     if (token === '--passed') options.status = options.status ? 'invalid' : 'passed';
     else if (token === '--blocked') options.status = options.status ? 'invalid' : 'blocked';
     else if (token === '--manual-required') options.status = options.status ? 'invalid' : 'manual_required';
@@ -260,6 +293,8 @@ function parseLocalVerificationOptions(args) {
   const options = { featureId: null, progressPath: null, recordStatus: null, evidence: [], preflightOnly: false };
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
+    if (token === '--advance') { options.advance = true; continue; }
+    if (token === '--no-auto-test-release') { options.noAutoTestRelease = true; continue; }
     if (token === '--preflight') options.preflightOnly = true;
     else if (token === '--passed') options.recordStatus = options.recordStatus ? 'invalid' : 'passed';
     else if (token === '--failed') options.recordStatus = options.recordStatus ? 'invalid' : 'failed';
@@ -447,6 +482,8 @@ function parseReviewOptions(args) {
   let skipped = false;
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
+    if (token === '--advance') { options.advance = true; continue; }
+    if (token === '--no-auto-test-release') { options.noAutoTestRelease = true; continue; }
     if (token === '--passed') passed = true;
     else if (token === '--blocked') blocked = true;
     else if (token === '--skipped') skipped = true;
@@ -581,26 +618,39 @@ function requireValue(args, index, option) {
   return args[index];
 }
 
+function printCoverage(coverage) {
+  if (!coverage) return;
+  console.log(`Evidence: ${Object.entries(coverage).map(([key, ids]) => `${key}=${ids.length}`).join(', ')}`);
+}
+
 function printResult(result) {
   if (['test-target', 'base-sync', 'base-sync-finished', 'derived-binding', 'review-panel', 'reviewer-result'].includes(result.kind)) { console.log(JSON.stringify(result, null, 2)); return; }
-  if (['hotfix-init', 'hotfix-revision'].includes(result.kind)) {
+  if (['lean-init', 'hotfix-init', 'hotfix-revision'].includes(result.kind)) {
     console.log(`cc-nexs ${result.kind}: ${result.feature.id}${result.resumed ? ' (resumed)' : ''}`);
-    console.log(`BUG: ${result.document}`);
+    console.log(`${result.kind === 'lean-init' ? 'Requirements' : 'BUG'}: ${result.document}`);
     console.log(`Progress: ${result.progressFile}`);
     if (result.state) console.log(`State: ${result.state}`);
     return;
   }
+  if (result.kind === 'environment') {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
   if (result.kind === 'feature-status') {
+    if (result.advanced?.length) console.log(`Advanced: ${result.advanced.join(' -> ')}`);
     const { next } = result;
     console.log(`cc-nexs status: ${result.feature.id} ${result.feature.slug}`);
     console.log(`Mode: ${result.input.mode}`);
     console.log(`State: ${result.input.state} (revision ${result.revision})`);
     console.log(`Next: ${next.next}`);
     console.log(`Action: ${next.action}${next.role ? ` (role: ${next.role})` : ''}${next.stop ? ' [stop]' : ''}`);
+    if (result.hint) console.log(`Action detail: ${result.hint}`);
+    if (result.attempt) console.log(`Test: ${result.attempt.id} (${result.attempt.environment}) ${result.attempt.status}`);
+    printCoverage(result.attempt?.coverage);
     if (next.circuitBreaker) console.log(`Circuit breaker: ${next.circuitBreaker}${next.bug ? ` (${next.bug})` : ''}`);
     console.log(`Milestones: ${result.milestones.map((item) => `${item.id}=${item.status}${item.detail ? ` (${item.detail})` : ''}`).join(', ')}`);
     const review = result.input.workflow?.review;
-    if (result.input.mode === 'lean' && review) console.log(`Review: ${review.required ? 'required' : 'not required'} (${(review.required_reasons || []).join('; ')})`);
+    if (review && (result.input.workflow.plan_approved || result.input.workflow.hotfix)) console.log(`Review: ${!review.required ? 'not required' : review.carried ? 'carried' : 'required'} (${(review.required_reasons || []).join('; ')})`);
     if (result.taskFiles) console.log(`Task files: ${result.taskFiles} (rebuildable copies only in scratch/)`);
     if (result.unrecognizedEvents?.length) console.log(`Warning: the ledger holds events no controller writes (${result.unrecognizedEvents.slice(0, 6).join(", ")}${result.unrecognizedEvents.length > 6 ? ", ..." : ""}); they were written around the CLI and prove nothing. Drive the task only through cc-nexs commands.`);
     if (result.postRelease?.length) console.log(`Post-release pending: ${result.postRelease.join('; ')}`);
@@ -613,6 +663,8 @@ function printResult(result) {
     console.log(`cc-nexs stats: ${result.feature.id} ${result.feature.slug} (${result.state})`);
     console.log(`Time: elapsed ${hours(s.elapsed_minutes)}, active ${hours(s.active_minutes)} (gaps over 2h excluded)`);
     console.log(`Test: ${s.test_attempts} attempt(s), ${s.test_deployments} deployed, ${s.test_conflict_attempts} with merge conflicts (${hours(s.conflict_minutes)}), ${s.test_target_advances} target advance(s), deploy wait ${hours(s.deploy_wait_minutes)}`);
+    console.log(`Automatic state transitions: ${s.automatic_transitions}`);
+    printCoverage(s.latest_coverage);
     console.log(`Human approvals: ${Object.entries(s.human_approvals).map(([gate, n]) => `${gate} ${n}`).join(', ') || 'none'}; auto ${s.auto_approvals}; plan reviews ${s.plan_reviews} (skipped ${s.plan_review_skips}), amendments ${s.plan_amendments}`);
     console.log(`Review: ${s.reviews.consolidated} consolidated, ${s.reviews.closure} closure, ${s.reviews.gateway_b_delta} Gateway B delta, ${s.reviews.blocked} blocked; findings ${Object.entries(s.findings).map(([key, n]) => `${key} ${n}`).join(', ')}`);
     console.log(`Test verification: ${s.test_verifications.passed} passed, ${s.test_verifications.blocked} blocked, ${s.test_verifications.manual_required} manual`);
@@ -631,16 +683,16 @@ function printResult(result) {
   }
   if (result.kind === 'dispatch') {
     console.log(`cc-nexs dispatch (${result.runtime}) batch ${result.batch}`);
-    for (const row of result.rows) console.log(`- ${row.role}: model=${row.model} effort=${row.effort}${row.fallback_models.length ? ` fallback=${row.fallback_models.join(',')}` : ''} (${row.source})`);
+    for (const row of result.rows) console.log(`- ${row.role}: execution=${row.execution} profile=${row.profile} risk=${row.risk_tier}${row.feature_override ? ' feature_override=true' : ''} model=${row.model} effort=${row.effort}${row.fallback_models.length ? ` fallback=${row.fallback_models.join(',')}` : ''} (${row.source})`);
     if (result.preview) console.log(`Preview (advisory, do not wait for a reply): ${result.preview}`);
     console.log(`After each role really ran: cc-nexs dispatch-result ${result.feature.id} --batch ${result.batch} --role <role> --outcome succeeded|task-failed|model-unavailable --evidence "<what ran>"`);
     return;
   }
   if (result.kind === 'dispatch-result') { console.log(`cc-nexs dispatch result: ${result.role} ${result.outcome} (batch ${result.batch})`); return; }
   if (result.kind === 'verify-panel') {
-    if (!result.verifiers.length) console.log(`cc-nexs verify panel (${result.runtime}): none configured; one Verifier runs the matrix`);
+    if (!result.verifiers.length) console.log(`cc-nexs verify panel (${result.runtime}): one Verifier runs ${result.checks.join(', ') || 'the bound smoke and regression checks'}`);
     else {
-      console.log(`cc-nexs verify panel (${result.runtime}): each Verifier runs ${result.checks.join(', ') || 'the whole matrix'} on the same revision`);
+      console.log(`cc-nexs verify panel (${result.runtime}): ${result.strategy === 'complementary' ? 'divide checks across Verifiers, together cover' : 'each Verifier runs'} ${result.checks.join(', ') || 'the whole matrix'} on the same revision`);
       for (const verifier of result.verifiers) console.log(`- ${verifier.id}: ${typeof verifier.model === 'string' ? verifier.model : `${verifier.model.model} (${verifier.model.effort}, ${verifier.model.source})`}`);
     }
     return;
@@ -739,6 +791,8 @@ function printResult(result) {
   }
   if (result.kind === 'local-verification-preflight') {
     console.log(`cc-nexs local verification preflight passed (minimum ${result.disk.min_free_gb} GB free)`);
+    console.log(result.driver ? 'Use the configured driver.' : 'Run the bound commands and record --evidence-json for each check (check, result, command, exit_code, proof).');
+    for (const row of result.checks) console.log(`  ${row.check}: ${row.method}${row.compile ? ' (must run locally)' : row.method === 'browser' ? ' (method=browser, omit exit_code)' : ''}`);
     for (const path of result.disk.reclaimed) console.log(`  reclaimed ${path}`);
     return;
   }
@@ -756,6 +810,11 @@ function printResult(result) {
   }
   if (result.kind === 'test-verification') {
     console.log(`cc-nexs test verification ${result.status}`);
+    if (result.coverage && !result.route?.attempt?.coverage) {
+      for (const [kind, ids] of Object.entries(result.coverage)) {
+        console.log(`  ${kind} (${ids.length}): ${ids.join(', ') || '-'}`);
+      }
+    }
     console.log(`Attempt: ${result.attempt}`);
     console.log(`Progress: ${result.progressFile}`);
     return;
@@ -798,7 +857,7 @@ function printResult(result) {
     return;
   }
   if (result.review) {
-    console.log(`cc-nexs lean review ${result.review.status}`);
+    console.log(`cc-nexs ${result.mode} review ${result.review.status}`);
     console.log(`Feature: ${result.feature.id} ${result.feature.slug}`);
     return;
   }
@@ -865,6 +924,10 @@ function printResult(result) {
 
 function printUsage() {
   console.error('Usage:');
+  console.error('  cc-nexs init-lean <slug> --description <text> [--id <id>] [--repos a,b] [--risk-tier auto|low|medium|high|critical] [--auto-plan]');
+  console.error('  cc-nexs init-hotfix <slug> --description <text> [--bug-key <key>] [--repos a,b] [--related <id>] [--bug-file <path>]');
+  console.error('  cc-nexs environment <feature-id> [--progress <path>]');
+  console.error('  cc-nexs next <feature-id> [--no-auto-test-release] [--progress <path>]');
   console.error('  cc-nexs status <feature-id> [--no-auto-test-release] [--progress <path>]');
   console.error('  cc-nexs advance <feature-id> --from <state> --to <state> [--reason <text>] [--recover --authorization-evidence <text>] [--progress <path>]');
   console.error('  cc-nexs record-derived-binding <feature-id> [--progress <path>]');
@@ -887,6 +950,7 @@ function printUsage() {
   console.error('  cc-nexs approve-release <feature-id> [--approver <name>] [--progress <path>]');
   console.error('    [--test-exception --authorization-evidence <text> --reason <text> --environment-evidence <text> --rollback-evidence <text>]');
   console.error('  cc-nexs release-test <feature-id> [--resume [--wait[=<minutes>]] | --retry] [--dry-run] [--hotfix] [--progress <path>]');
+  console.error('  Evidence controls verify-local, record-review and record-test-verification accept --advance [--no-auto-test-release]');
   console.error('  cc-nexs verify-local <feature-id> [--preflight|--passed|--failed|--deferred-to-test --evidence-json <json>] [--progress <path>]');
   console.error('  cc-nexs record-review <feature-id> --document-findings [--not-reproduced <finding-id>]... [--closure|--gateway-b-delta] [--progress <path>]');
   console.error('  cc-nexs record-review <feature-id> <--passed|--blocked> [--finding <P0/P1 text>] [--closure|--gateway-b-delta] [--progress <path>]  (legacy)');
@@ -895,7 +959,7 @@ function printUsage() {
   console.error('  cc-nexs record-amendment-review <feature-id> --amendment <id> <--passed|--blocked> [--finding <P0/P1 text>] [--progress <path>]');
   console.error('  cc-nexs start-hotfix <feature-id> [--level <P0|P1|P2|P3>] [--related <feature-id>] [--progress <path>]');
   console.error('  cc-nexs assert-hotfix-candidate <feature-id> [--progress <path>]');
-  console.error('  cc-nexs record-test-verification <feature-id> <--passed|--blocked|--manual-required> <--evidence <text>|--evidence-json <json>...> [--attempt <id>] [--progress <path>]');
+  console.error('  cc-nexs record-test-verification <feature-id> <--passed|--blocked|--manual-required> --evidence-json <json>... [--attempt <id>] [--progress <path>]');
   console.error('  cc-nexs record-test-verification <feature-id> --verifier-json <json> --verifier-json <json>... [--confirm-json <json>]... [--attempt <id>] [--progress <path>]');
   console.error('  cc-nexs verify-panel <feature-id> [--runtime <claude|codex|pi>] [--progress <path>]');
   console.error('  cc-nexs commit-candidate <feature-id> --repo <repository-id> --message <text> --path <path> [--path <path>]');
@@ -924,7 +988,7 @@ if (invokedDirectly) {
     process.exitCode = 1;
   }
   if (result) {
-    try { printResult(result); }
+    try { printResult(result); if (result.route) printResult(result.route); }
     catch (error) { console.error(`Warning: command completed; output rendering failed: ${error.message}`); console.log(JSON.stringify({ kind: result.kind, progressFile: result.progressFile }, null, 2)); }
   }
 }

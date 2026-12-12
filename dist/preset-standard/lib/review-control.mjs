@@ -1,16 +1,17 @@
-import { releaseScope } from './release-scope.mjs';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { resolveCandidateContext } from './candidate-context.mjs';
-import { assertHotfixScopeCurrent, extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs';
-import { assertPlanApprovalCurrent, extractApprovalScope, planApprovalBinding } from './plan-contract.mjs';
+import { resolveHotfixDocument } from './hotfix-contract.mjs';
+import { transitionMarkdown } from './progress-io.mjs';
+import { releaseScope } from './release-scope.mjs';
+import { planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { assertTestAttemptNotInvalidated, candidateFingerprint, readProgressV2, recordConsolidatedReview, recordPlanReview } from './progress-v2.mjs';
 import { resolveFeatureProgress } from './approval-command.mjs';
 import { hasReviewBlock, readReviewFindings } from './finding-contract.mjs';
 import { readReviewerResult, resolveReviewPanel } from './review-panel.mjs';
-import { assertReviewRequired } from './review-policy.mjs';
+import { assertReviewRequired, hasReviewBaseline } from './review-policy.mjs';
 import { detectRuntime } from './runtime-resolver.mjs';
 
 // Every reviewer the Judge lists must have stored its own findings for this round and
@@ -44,12 +45,11 @@ export function recordLeanReview({
   }
   if (!documentFindings && notReproduced.length > 0) throw new Error('[cc-nexs] --not-reproduced requires --document-findings');
   const context = resolveCandidateContext({ cwd, featureId, progressPath });
-  releaseScope(context.progress, context.progressFile);
+  const scope = releaseScope(context.progress, context.progressFile);
   assertReviewRequired(context.progress, context.config.mergedReview);
   // A required Lean Review normally runs before test. A Review recorded after test (a task
   // that reached test before its Review) must be of the exact tested candidate.
   if (context.progress.mode === 'lean') {
-    assertPlanApprovalCurrent(context.progress, dirname(context.progressFile));
     const testedStates = ['TEST_VERIFIED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', 'RELEASE_PENDING_HUMAN'];
     if (!closure && !gatewayBDelta && testedStates.includes(context.progress.state)) {
       const attempt = context.progress.delivery?.test?.attempts?.at(-1);
@@ -66,23 +66,27 @@ export function recordLeanReview({
     }
   }
   else if (context.progress.mode === 'hotfix') {
-    assertHotfixScopeCurrent(context.progress, dirname(context.progressFile));
     if ((closure || gatewayBDelta) && (context.progress.review?.closure_attempts || 0) >= 1) {
       throw new Error('[cc-nexs] hotfix permits at most one delta Review; human intervention is required');
     }
   }
   if (closure && gatewayBDelta) throw new Error('[cc-nexs] review cannot be both closure and Gateway B delta');
+  const firstReviewOnRepair = context.progress.mode === 'lean' && !hasReviewBaseline(context.progress)
+    && ['LOCAL_REVERIFYING', 'GATEWAY_B_LOCAL_REVERIFYING'].includes(context.progress.state);
+  if (firstReviewOnRepair && (closure || gatewayBDelta)) {
+    throw new Error('[cc-nexs] no reviewed baseline exists for this plan; record a consolidated Review before test');
+  }
   const expectedStates = context.progress.mode === 'hotfix'
-    ? (closure || gatewayBDelta ? ['HOTFIX_LOCAL_REVERIFYING', 'HOTFIX_DELTA_REVIEW'] : ['HOTFIX_LOCAL_VERIFYING', 'HOTFIX_REVIEWING'])
+    ? (closure || gatewayBDelta ? ['HOTFIX_LOCAL_REVERIFYING', 'HOTFIX_DELTA_REVIEW', 'PARSE_HOTFIX_DELTA_REVIEW'] : ['HOTFIX_LOCAL_VERIFYING', 'HOTFIX_REVIEWING', 'PARSE_HOTFIX_REVIEW'])
     : gatewayBDelta
-      ? ['GATEWAY_B_LOCAL_REVERIFYING', 'GATEWAY_B_DELTA_REVIEW']
+      ? ['GATEWAY_B_LOCAL_REVERIFYING', 'GATEWAY_B_DELTA_REVIEW', 'PARSE_GATEWAY_B_DELTA_REVIEW']
       : closure
-        ? ['LOCAL_REVERIFYING', 'REVIEW_CLOSURE']
-        : ['RELEASE_PENDING_HUMAN', 'LOCAL_VERIFYING', 'CONSOLIDATED_REVIEW', 'TEST_VERIFIED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'];
-  if (!expectedStates.includes(context.progress.state)) {
+        ? ['LOCAL_REVERIFYING', 'REVIEW_CLOSURE', 'PARSE_REVIEW_CLOSURE']
+        : ['RELEASE_PENDING_HUMAN', 'LOCAL_VERIFYING', 'CONSOLIDATED_REVIEW', 'PARSE_CONSOLIDATED_REVIEW', 'TEST_VERIFIED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'];
+  if (!firstReviewOnRepair && !expectedStates.includes(context.progress.state)) {
     throw new Error(`[cc-nexs] ${closure ? 'review closure' : 'consolidated review'} requires ${expectedStates.join(' or ')}, found ${context.progress.state}`);
   }
-  const localChecks = extractLocalVerificationChecks(releaseScope(context.progress, context.progressFile));
+  const localChecks = extractLocalVerificationChecks(scope);
   assertRecordedLocalVerification(context.progress, { source: context.source, fingerprint: candidateFingerprint(context.source), expectedChecks: localChecks });
   let findings = null;
   const featureDir = dirname(context.progressFile);
@@ -107,6 +111,7 @@ export function recordLeanReview({
     findings,
     closure: context.progress.mode === 'hotfix' ? (closure || gatewayBDelta) : closure,
     gatewayBDelta: context.progress.mode === 'hotfix' ? false : gatewayBDelta,
+    actor: context.progress.mode === 'hotfix' ? 'hotfix-reviewer' : 'lean-reviewer',
     expectedRevision: context.progress.revision,
   });
 }
@@ -115,17 +120,17 @@ export function recordLeanPlanReview({ cwd = process.cwd(), featureId, progressP
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
   const progress = readProgressV2(progressFile);
   const binding = planApprovalBinding(dirname(progressFile), { requireRiskTier: true, requireDeliveryLane: true });
-  // A high/critical plan may skip a re-review only when what the passed review judged
-  // (requirements, task table, classification lines) is unchanged.
-  const previous = progress.plan_review;
-  const carried = status === 'skipped' && !['low', 'medium'].includes(binding.risk_tier)
-    && previous?.review_scope_sha256 === binding.review_scope_sha256
-    && (previous.status === 'passed' || previous.carried === true);
-  if (status === 'skipped' && !['low', 'medium'].includes(binding.risk_tier) && !carried) {
+  const policy = planReviewPolicy(binding, progress.plan_review);
+  const carried = status === 'skipped' && policy === 'carry';
+  if (status === 'skipped' && policy === 'required') {
     throw new Error(`[cc-nexs] a ${binding.risk_tier} plan requires an independent plan review; it may skip a re-review only when the requirements, task table and classification lines are unchanged since a passed review`);
   }
   const after = recordPlanReview(progressFile, {
     planSha256: binding.combined_sha256, reviewScopeSha256: binding.review_scope_sha256, carried, status, blockingFindings, reason, expectedRevision: progress.revision,
   });
+  const markdown = join(dirname(progressFile), 'progress.md');
+  if (after.state !== progress.state && existsSync(markdown)) {
+    transitionMarkdown(markdown, { from: progress.state, to: after.state, reason: `plan review: ${status}` });
+  }
   return { kind: 'plan-review', feature: after.feature, status, rounds: after.plan_review.rounds, state: after.state, progressFile };
 }

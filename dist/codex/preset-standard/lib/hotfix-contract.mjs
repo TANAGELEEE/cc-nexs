@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep, isAbsolute } from 'node:path';
+import { extractLocalVerificationChecks } from './local-evidence.mjs';
+import { planCheckRows } from './plan-contract.mjs';
 
 export const HOTFIX_SCOPE_MARKERS = {
   start: '<!-- HOTFIX-SCOPE START -->',
@@ -82,10 +84,20 @@ export function resolveHotfixDocument(progress, featureDir) {
   return file;
 }
 
-export function hotfixScopeBinding(featureDir, progress = null) {
+export function hotfixScopeBinding(featureDir, progress = null, { validateChecks = false } = {}) {
   const file = resolveHotfixDocument(progress, featureDir);
   if (!existsSync(file)) throw new Error(`[cc-nexs] missing hotfix document: ${file}`);
   const scope = extractHotfixScope(readFileSync(file, 'utf8'));
+  // Validate new assignments before binding. Resuming an existing BUG still
+  // verifies its original hash, even if its acceptance text predates TV IDs.
+  if (validateChecks && progress?.hotfix_document) {
+    const local = extractLocalVerificationChecks(scope.raw);
+    if (!local.length) throw new Error('[cc-nexs] fill the BUG local verification matrix before binding');
+    const acceptance = planCheckRows(scope.raw, 'TV');
+    if (!acceptance.length || new Set([...local, ...acceptance].map(row => row.check)).size !== local.length + acceptance.length) {
+      throw new Error('[cc-nexs] give the BUG acceptance matrix unique TV-001 style checks for the actual consumer');
+    }
+  }
   return {
     hotfix_scope_sha256: createHash('sha256').update(scope.raw).digest('hex'),
     severity: scope.severity,

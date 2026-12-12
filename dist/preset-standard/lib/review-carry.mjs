@@ -14,14 +14,11 @@
 import { execFileSync } from 'node:child_process';
 
 import { matchAny } from './build-selector.mjs';
+import { candidateDiff } from './git-custodian.mjs';
 import { isSensitivePlanPath } from './plan-contract.mjs';
 
 function git(repo, args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-}
-
-function lines(text) {
-  return text.split('\n').map((line) => line.trim()).filter(Boolean);
 }
 
 // Paths the candidate itself changed since the reviewed commits: changes between the two
@@ -30,11 +27,11 @@ function lines(text) {
 function changedSinceReview(item, reviewedCommit) {
   const repo = item.repository.absolute_path;
   const base = item.assignment.base_branch || item.repository.base_branch;
-  const sinceReview = new Set(lines(git(repo, ['diff', '--name-only', reviewedCommit, item.sourceCommit])));
+  const sinceReview = new Set(candidateDiff(repo, reviewedCommit, item.sourceCommit).paths);
   let own;
   try {
     const mergeBase = git(repo, ['merge-base', item.sourceCommit, `refs/remotes/origin/${base}`]);
-    own = new Set(lines(git(repo, ['diff', '--name-only', mergeBase, item.sourceCommit])));
+    own = new Set(candidateDiff(repo, mergeBase, item.sourceCommit).paths);
   } catch {
     own = sinceReview;
   }

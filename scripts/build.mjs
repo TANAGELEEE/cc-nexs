@@ -261,101 +261,65 @@ function scopePluginAgentsToExplicitInvocation(dst) {
   return touched;
 }
 
+const ROLE_COMMANDS = new Set(['run', 'plan', 'execute', 'hotfix', 'lean-review', 'lean-verify', 'sync-base', 'resolve-test-conflict', 'compound']);
+const BROWSER_COMMANDS = new Set(['run', 'release-test', 'hotfix', 'lean-verify', 'verify-skill']);
+
 function addModelGatewayContract(dst) {
   const commands = join(dst, 'commands');
-  for (const name of readdirSync(commands).filter((file) => file.endsWith('.md'))) {
-    const path = join(commands, name);
+  for (const base of ROLE_COMMANDS) {
+    const path = join(commands, `${base}.md`);
+    if (!existsSync(path)) continue;
     const text = readFileSync(path, 'utf8');
-    writeFileSync(path, `${text.trimEnd()}\n\n## Model dispatch preview\n\nBefore any role dispatch, follow \`<plugin-root>/rules/model-discovery.md\` and resolve models with \`cc-nexs dispatch <id> --role <role> --reason "<task>"\`: show its preview when it prints one, start immediately without waiting for a reply, and record the actual result with \`dispatch-result\`. Apply real user corrections before start or to the next batch; never restart a running role merely to change models. This applies to the current runtime, including Claude-native single-step commands. Commands that do not dispatch roles need no model discovery.\n`);
+    if (text.includes('rules/model-discovery.md')) continue;
+    const dispatch = text.includes('cc-nexs dispatch') ? '' : ' Use `cc-nexs dispatch <id> --role <role> --reason "<task>"`.';
+    writeFileSync(path, `${text.trimEnd()}\n\nFollow \`rules/model-discovery.md\` for role assignments.${dispatch} Continue on the advisory preview and record real outcomes with \`dispatch-result\`.\n`);
   }
 }
 
-function deterministicControlBlock(commandBase, cliPath) {
-  if (['hotfix', 'init-hotfix', 'revise-hotfix'].includes(commandBase)) {
-    return `## Deterministic Hotfix Controls
+// The command owns the policy. Adapters supply only the packaged control path,
+// the invocation for a direct control and the relevant host-specific mechanics.
+function deterministicControlBlock(command, cliPath) {
+  const controls = {
+    init: ['Lean Initialization', 'init-lean <slug> --description <text> [--id <id>] [--repos a,b] [--risk-tier <tier>] [--auto-plan]'],
+    hotfix: ['Hotfix Control', 'init-hotfix <slug> --description <text>'],
+    'revise-hotfix': ['Hotfix Control', 'revise-hotfix <id> --reason <text> --authorization-evidence <text> [--promote-lean]'],
+    'release-test': ['Test Release Control', 'release-test <feature-id> [--resume [--wait[=<minutes>]] | --retry] [--dry-run] [--hotfix]'],
+    'request-release-changes': ['Gateway B Change Control', 'request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--ac <id>] [--path <path>]'],
+    'verify-local': ['Lean/Hotfix Control', 'verify-local <feature-id> [--preflight|--passed|--failed|--deferred-to-test] [--evidence-json <json>]... [--advance]'],
+    'approve-plan': ['Approval Control', 'approve-plan <feature-id>'],
+    'approve-release': ['Approval Control', 'approve-release <feature-id> [--test-exception --authorization-evidence <text> --reason <text> --environment-evidence <text> --rollback-evidence <text>]'],
+    'release-base': ['Lean Control', 'release-base <feature-id>'],
+    'render-plan': ['Lean Control', 'render-plan <feature-id>'],
+    'migrate-feature-config': ['Lean Control', 'migrate-feature-config <feature-id> [--dry-run] [--bind-plan-risk]'],
+    status: ['Status Control', 'status <id>'],
+    run: ['Workflow Control', 'next <id> [--no-auto-test-release]'],
+  };
+  const entry = controls[command];
+  const control = entry ? `## Deterministic ${entry[0]}\n\n\`node <resolved-cli-path> ${entry[1]}\`\n\n` : '';
+  return `Resolve \`${cliPath}\` relative to this SKILL.md. Run the CLI from the workspace, preserving authorized flags and evidence.\n\n${control}`;
+}
 
-Resolve \`${cliPath}\` relative to this SKILL.md. Follow the authoritative command for the applicable initialization, binding, or authorized revision action:
-
-\`\`\`text
-node <resolved-cli-path> init-hotfix <slug> --description "<bug description>" [--bug-key YYYYMMDD-slug] [--related <feature-id>] [--repos a,b] [--bug-file <docs-relative.md>]
-node <resolved-cli-path> start-hotfix <bug-key-or-legacy-id> [--level P0|P1|P2|P3] [--related <feature-id>]
-node <resolved-cli-path> revise-hotfix <bug-key-or-legacy-id> --reason "<reason>" --authorization-evidence "<existing user authorization>" [--promote-lean]
-\`\`\`
-
-New Hotfix tasks use \`hotfix/<key>\` and one assigned BUG document; never reserve a shared feature number or publish placeholders. Resolve the BUG through \`progress.hotfix_document\` and keep machine state in \`.cc-nexs/hotfixes/<key>/\`; legacy \`hotfix.md\` tasks remain resumable. P0/P1 get an independent Review before test; P2/P3 go from local verification straight to test. \`cc-nexs status\` prints whether a Review is required: when it is not, dispatch no reviewer, formal or informal. Authorized revisions retain the key/branch and invalidate current evidence; Lean promotion still requires Gateway A.
-
-Subsequent local verification, Review recording, test release/verification, release approval, and base integration must use the packaged controls named by the authoritative command. Only an explicitly authorized \`approve-release --test-exception\` may accept an actual deployed \`manual_required\` environment gap with exact local/Review and rollback evidence; it preserves the unverified fact and does not authorize production deployment. Never edit progress state or perform ad hoc merge/push operations.
-
-`;
+function runtimeInstructions(command, runtime) {
+  const pi = runtime === 'pi';
+  const root = pi ? '../../../dist/preset-standard' : '../..';
+  const lines = [];
+  if (ROLE_COMMANDS.has(command)) {
+    lines.push(`Follow \`${root}/rules/model-discovery.md\` and \`cc-nexs dispatch\`. Respect feature overrides. Only \`execution=adaptive\` permits a compatible session to act in role. Keep independent decisions isolated. Record real outcomes with \`dispatch-result\`.`);
+    if (pi) {
+      lines.push('For delegated roles, use `cc_nexs_dispatch` with the assigned absolute cwd, `cc-nexs.<role>`, task, frozen model and thinking. Send siblings together within the concurrency limit. Each child runs `pi --mode json -p --no-session` with fresh context. The tool returns only after every child exits. Check each result. Retry allowed fallbacks only for unavailable tasks. Never rerun successful siblings or create nested children or worktrees.');
+    } else {
+      lines.push('Delegate through an independent native subagent with the role contract in `../../agents/` and the selected reasoning effort. Never invoke Claude Code or a nested CLI directly. Use `run-reviewer` for configured CLI panel members.');
+    }
+    if (['run', 'hotfix', 'sync-base', 'resolve-test-conflict'].includes(command)) {
+      lines.push('Pass `CC_NEXS_PROGRESS_FILE` and the assigned `BUG_FILE` from `progress.hotfix_document` to Hotfix children. Preserve legacy `hotfix.md` locations.');
+    }
   }
-  if (commandBase === 'release-test') {
-    return `## Deterministic Test Release Control
-
-Resolve \`${cliPath}\` relative to this SKILL.md and deliver the exact candidate to the test branch/CI first:
-
-\`\`\`text
-node <resolved-cli-path> release-test <feature-id> [--resume | --retry] [--dry-run] [--hotfix]
-\`\`\`
-
-Never implement test-branch integration with ad hoc Git commands and never target production. Browser tools, login/MFA state, and verification-page URL availability are post-deployment verification capabilities, not delivery preconditions. If they are unavailable after deployment, record the recoverable \`manual_required\` / \`deployed_needs_manual_verification\` state with evidence and stop without claiming verification passed; do not undo or block the completed test merge/CI delivery.
-
-`;
+  if (BROWSER_COMMANDS.has(command)) {
+    lines.push('For deployed acceptance, select the browser after test delivery. Preserve the attempt for a genuine `manual_required` blocker.' + (pi
+      ? ' Prefer the `ego-browser nodejs` probe on an onboarded ego lite app. Otherwise use `@injaneity/pi-computer-use@0.4.3` with `browser_use: true` and `headless: true` and the matching `-computer-use` Verifier.'
+      : ' Reuse the current signed-in Codex browser session.'));
   }
-  if (commandBase === 'request-release-changes') {
-    return `## Deterministic Gateway B Change Control
-
-Resolve \`${cliPath}\` relative to this SKILL.md and execute:
-
-\`\`\`text
-node <resolved-cli-path> request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--ac <id>] [--path <path>]
-\`\`\`
-
-Never edit progress state directly or combine this request with release approval.
-
-`;
-  }
-  if (commandBase === 'verify-local') {
-    return `## Deterministic Lean/Hotfix Control — Local Verification
-
-Resolve \`${cliPath}\` relative to this SKILL.md and preserve the user's original verification flags and every repeated evidence object:
-
-\`\`\`text
-node <resolved-cli-path> verify-local <feature-id> [--passed | --failed | --deferred-to-test] [--evidence-json <json>]... [--progress <path>]
-\`\`\`
-
-With a configured driver, omit direct evidence flags. Without a driver, execute Lean plan-approved or Hotfix scope-bound commands first, then pass their real structured results. Both paths require exact command/exit_code/proof evidence covering the frozen matrix; a \`browser:\` row records method/command/proof instead of an exit code. Hotfix accepts passed/failed only and never defers checks. Never invent evidence or replace this control with model-generated progress edits.
-
-`;
-  }
-  if (['release-base', 'render-plan', 'migrate-feature-config'].includes(commandBase)) {
-    const invocation = commandBase === 'migrate-feature-config'
-      ? 'migrate-feature-config <feature-id> [--dry-run] [--bind-plan-risk] [--progress <path>]'
-      : `${commandBase} <feature-id>`;
-    return `## Deterministic Lean Control
-
-Resolve \`${cliPath}\` relative to this SKILL.md and execute:
-
-\`\`\`text
-node <resolved-cli-path> ${invocation}
-\`\`\`
-
-Never replace this control with model-generated progress edits or ad hoc Git commands.
-
-`;
-  }
-  if (!['approve-plan', 'approve-release'].includes(commandBase)) return '';
-  const approvalArgs = commandBase === 'approve-release' ? ' [--test-exception --authorization-evidence <text> --reason <text> --environment-evidence <text> --rollback-evidence <text>]' : '';
-  return `## Deterministic Approval Control
-
-Resolve \`${cliPath}\` relative to this SKILL.md and execute the packaged control program:
-
-\`\`\`text
-node <resolved-cli-path> ${commandBase} <feature-id>${approvalArgs}
-\`\`\`
-
-Preserve the user's original approval flags and evidence. Never execute \`/cc-nexs:${commandBase}\` as a shell path and never edit \`progress.json\` or \`progress.md\` directly. An authorized test-environment exception retains the unverified test fact and permits configured base integration only, not production deployment. After the control program succeeds, continue the current runtime's run workflow.
-
-`;
+  return lines.join('\n\n');
 }
 
 function generateCodexSkills(dst) {
@@ -364,8 +328,6 @@ function generateCodexSkills(dst) {
   safeRemoveWithin(dst, codexSkillsDir);
   if (!existsSync(commandsDir)) return 0;
   mkdirSync(codexSkillsDir, { recursive: true });
-  const supportsLean = existsSync(join(dst, 'templates', 'lean'))
-    && readFileSync(join(dst, 'preset.yml'), 'utf8').includes('default_mode: lean');
 
   const commandFiles = readdirSync(commandsDir)
     .filter((entry) => entry.endsWith('.md'))
@@ -397,33 +359,9 @@ description: ${JSON.stringify(description)}
 
 # ${commandName} for Codex
 
-This explicit-only skill is a thin Codex runtime adapter for \`${commandName}\`.
+Follow \`${relCommand}\` as the single source of truth. Use the original arguments. Preserve its role permissions, paths and gates. Never edit progress directly.
 
-## Authoritative Command
-
-Read and follow \`${relCommand}\` as the single source of truth for this command. Treat the user's original message after \`${commandName}\` as the command arguments.
-
-${controlBlock}## Codex Runtime Delta
-
-Before role dispatch, read \`../../rules/model-discovery.md\` and resolve models with \`node ../../lib/cc-nexs-cli.mjs dispatch <id> --role <role> --reason "<task>"\`, recording real outcomes with \`dispatch-result\`. Reuse the current host's cached choices before discovery. Show the non-blocking preview on first use or changes; never wait for a reply. Use the current native spawn tool catalog when discovery is needed; retain explicit overrides.
-
-- Dispatch every requested role as an independent native subagent using \`../../agents/\`; keep implementation, Review, and verification in fresh isolated sessions. Never invoke Claude Code, a Claude subagent tool, or a nested \`codex\` CLI process.
-- ${supportsLean ? 'Resolve automatic risk routing once from progress/config/approved-plan: Explicit Lean high/critical can upgrade the first Planner dispatch; discovered plan risk upgrades subsequent Reviewer dispatch without starting a second Planner; Hotfix P0/P1 upgrades Reviewer; an explicit feature role profile remains final. A Reviewer may use a different model or the same model with higher reasoning effort. ' : ''}Provider-specific IDs are allowed only in private project/feature config; public defaults remain portable.
-- Translate \`$CLAUDE_PLUGIN_ROOT\` to this installed Codex plugin root and preserve the authoritative command's state transitions, gates, counters, validation, and stop behavior.
-- Browser tooling, login/MFA state, and verification-page URL availability are checked only after the exact candidate reaches test and CI delivery completes. They never block delivery. If post-deployment verification cannot run, record \`manual_required\` / \`deployed_needs_manual_verification\` with evidence and leave it recoverable; never claim a pass.
-
-## Document Write Map
-
-Preserve exactly the paths declared by the authoritative command: ordinary features use \`all-docs/doc/{id}.{slug}/\` and \`progress.md\`; new Hotfix tasks use the BUG identified by \`progress.hotfix_document\` with machine state in workspace \`.cc-nexs/hotfixes/<key>/\`. A related BUG uses \`doc/<id>.<slug>/bugs/BUG-<key>.md\`; otherwise use docs \`hotfix/<key>/BUG-001.md\`. Keep legacy \`hotfix.md\`, command-declared \`bugs/\`, and \`docs/solutions/\` compatible. Hotfix does not reserve a feature number or publish placeholders. Pass \`CC_NEXS_PROGRESS_FILE\` and the resolved \`BUG_FILE\` to Hotfix children; never infer the BUG from a private-state directory. Do not invent Codex-specific alternatives.
-
-## Lean / Hotfix Mode Locks
-
-The authoritative command alone defines \`${supportsLean ? 'lean and ' : ''}hotfix\` semantics. This adapter changes only Codex dispatch and runtime mechanics; it must not restate, reorder, or weaken a mode.
-
-## Completion Rule
-
-The command is complete only when the artifact, state, and summary expected by \`${relCommand}\` are present in the original cc-nexs locations.
-`;
+${controlBlock}${runtimeInstructions(commandBase, 'codex')}`.trimEnd() + '\n';
 
     writeFileSync(join(skillRoot, 'SKILL.md'), body, 'utf-8');
     const agentMetadata = [
@@ -532,19 +470,8 @@ function generatePiResources() {
     const commandText = readFileSync(join(commandsDir, fileName), 'utf8');
     const commandName = extractCommandName(commandText, fileName);
     const skillName = normalizeSkillName(commandName);
-    const supportsHotfix = ['hotfix', 'init-hotfix', 'revise-hotfix'].includes(commandBase);
     const controlBlock = deterministicControlBlock(commandBase, '../../../packages/core/lib/cc-nexs-cli.mjs');
-    const description = [
-      `${commandName} Pi P2 adapter skill.`,
-      `Invoke only through /cc-nexs:${commandBase} or /skill:${skillName}; never auto-trigger from ordinary natural-language requests.`,
-      supportsHotfix
-        ? 'Supports the preset-standard standalone Hotfix branch and BUG document without consuming a requirement number, with each role in an isolated Pi process.'
-        : 'Supports preset-standard lean (default) and standalone hotfix modes with each role in an isolated Pi process.',
-      extractDescription(commandText, commandName).replace(/codex CLI/gi, 'Pi subagent'),
-    ].join(' ');
-    const modelGuard = supportsHotfix
-      ? 'Resolve one Hotfix model snapshot: P0/P1 automatically routes Reviewer to escalated; an explicit feature role profile remains final. Reviewer may use another model or the same model with higher thinking in a fresh child. \`cc_nexs_dispatch\` passes thinking to each child; public files ship no provider-specific model IDs.'
-      : 'Resolve automatic risk routing once: Explicit Lean high/critical can upgrade the first Planner dispatch; discovered plan risk upgrades subsequent Reviewer dispatch without starting a second Planner; Hotfix P0/P1 upgrades Reviewer; an explicit feature role profile remains final. Reviewer may use another model or the same model with higher thinking. \`cc_nexs_dispatch\` passes thinking to each child; public files ship no provider-specific model IDs.';
+    const description = `Invoke only through ${commandName} or /skill:${skillName}. ${extractDescription(commandText, commandName).replace(/codex CLI/gi, 'Pi subagent')}`;
     const skillDir = join(skillsDir, skillName);
     mkdirSync(skillDir, { recursive: true });
     const body = `---
@@ -555,37 +482,9 @@ disable-model-invocation: true
 
 # ${commandName} for Pi
 
-Read and follow \`../../../dist/preset-standard/commands/${fileName}\` as the authoritative command. Treat the text after \`${commandName}\` as its arguments.
+Follow \`../../../dist/preset-standard/commands/${fileName}\` as the authoritative command with the original arguments. Preserve its role permissions, paths and gates. Keep \`CC_NEXS_RUNTIME=pi\` and the preset root from the extension. Never edit progress directly.
 
-${controlBlock}## P2 Runtime Contract
-
-Before role dispatch, read \`../../../dist/preset-standard/rules/model-discovery.md\` and use \`cc_nexs_model_gateway\` inspect/prepare/start/result. Call \`cc_nexs_models\` only for missing or invalidated catalogs. Show the non-blocking preview on first use or changes; never wait for a reply. Retain explicit overrides.
-
-1. Pi supports \`preset-standard\` lean (default) and standalone hotfix; unsupported compound flows fail closed rather than downgrade.
-2. Dispatch a bounded wave using \`cc_nexs_dispatch({ tasks: [{ agent: "cc-nexs.lean-developer", task: "<assignment>", cwd: "<assigned absolute worktree>", model: "<frozen provider/model>", effort: "<frozen thinking>" }], concurrency: 1 })\`. Hotfix children also receive \`env: { CC_NEXS_PROGRESS_FILE, BUG_FILE }\`. Put every sibling of the wave in one call; never create child worktrees or nested children.
-
-Pi core has no subagent tool, so \`cc_nexs_dispatch\` runs each child as its own headless \`pi --mode json -p --no-session\` process in the assigned cwd, with the role's tools and system prompt from the package \`pi/agents/\`, fresh context, and the frozen model/thinking. The call returns only after every child exits, with per-child \`ok\`, \`output\` and \`error\`; no waiting tool, polling or sleeping is needed. No third-party subagent package is required.
-
-3. Test merge/CI delivery runs before browser capability selection. Only after deployment, prefer ego lite; otherwise use \`@injaneity/pi-computer-use@0.4.3\` when effective config has \`browser_use: true\` and \`headless: true\`. Missing browser/login/MFA/verification URL capability records recoverable \`manual_required\` evidence and never blocks or rolls back delivery.
-4. Never invoke Claude Code, the Claude Task tool, Codex CLI, or a \`pi\` CLI yourself; only \`cc_nexs_dispatch\` starts role processes. Runtime adaptation changes dispatch only; preserve the authoritative command's paths, state transitions, gates, counters, validation, and stop behavior.
-5. ${modelGuard}
-6. \`inherit\` uses the parent's current model and thinking. After the wave returns, retry ordered \`fallback_models\` only for failed/unavailable tasks; never rerun successful siblings. Record gateway success only after real successful completion, never after spawn acceptance.
-7. Role children never mutate Git or \`progress.md\` / \`progress.json\`. The parent owns state transitions and Git Custodian operations, and preserves \`CC_NEXS_RUNTIME=pi\` plus \`CC_NEXS_PLUGIN_ROOT\`. For Hotfix children, also pass \`CC_NEXS_PROGRESS_FILE\` and the resolved \`BUG_FILE\`; machine-state directories do not determine document paths.
-
-${supportsHotfix ? `## Pi Hotfix Dispatch Contract
-
-1. Initialize \`mode=hotfix\` with \`init-hotfix\`: create \`hotfix/<key>\` and the assigned BUG without a shared feature number or placeholder push. Resolve the BUG through \`progress.hotfix_document\`; machine state stays in \`.cc-nexs/hotfixes/<key>/\`. Legacy \`hotfix.md\` tasks remain resumable.
-2. Bind intended paths, required P0/P1 rollback fields, and actual local verification commands before dispatch. Use fresh \`cc-nexs.hotfix-developer\`, \`cc-nexs.hotfix-reviewer\`, and post-deployment \`cc-nexs.hotfix-verifier\` (or \`cc-nexs.hotfix-verifier-computer-use\`) sessions. P0/P1 get an independent Review before test; P2/P3 go from local verification straight to test. \`cc-nexs status\` prints whether a Review is required: when it is not, dispatch no reviewer, formal or informal. File/line counts do not prove behavior.
-3. Preserve the existing delta Review limit across Review, test, and Gateway B feedback. Use \`revise-hotfix\` for an already-authorized same-fault revision, retaining key/branch and history while invalidating current evidence. Contract expansion uses \`--promote-lean\` beside the original BUG and returns to Gateway A without reserving another number.
-4. Missing post-deployment verification capability becomes recoverable \`manual_required\`. Only explicit user authorization through \`approve-release --test-exception\` may accept that real deployed environment gap with passed exact local/Review evidence and rollback proof. Preserve the test gap; the exception does not authorize production deployment. Never merge test into base or force push.
-` : ''}
-
-## Required Pi Prerequisites
-
-Install the cc-nexs package with the local installer and reload Pi. Role children load the same configured Pi packages, providers and credentials as the parent, and the cc-nexs extension enforces the role boundary inside each child.
-
-After test delivery, automatic verification prefers an onboarded ego lite app plus the \`ego-browser\` skill and a minimal \`ego-browser nodejs\` probe. Otherwise it may use \`@injaneity/pi-computer-use@0.4.3\` with effective \`browser_use: true\` and \`headless: true\`. If neither provider or signed-in session is ready, preserve the deployment, record \`manual_required\`, and resume manual verification later; do not silently claim a pass.
-`;
+${controlBlock}${runtimeInstructions(commandBase, 'pi')}`.trimEnd() + '\n';
     writeFileSync(join(skillDir, 'SKILL.md'), body, 'utf8');
     generated += 1;
   }
@@ -802,7 +701,7 @@ function buildClaudeMarketplace(presetNames) {
     name: 'cc-nexs',
     owner: { name: 'cc-nexs' },
     metadata: {
-      description: 'cc-nexs: Lean fast-track 多代理流水线，本地可执行验证后优先交付 test/CI，部署后验收并集中 Review。',
+      description: 'cc-nexs: Lean 与 Hotfix 交付流程，按风险审查，部署后验证真实用户场景，经审批合并。',
       version: VERSION,
     },
     plugins,

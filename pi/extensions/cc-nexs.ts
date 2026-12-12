@@ -49,9 +49,9 @@ const P2_COMMANDS = [
 ] as const;
 
 function commandDescription(name: string): string {
-  if (name === "run") return "Run cc-nexs Lean or Hotfix through isolated Pi subagents to test delivery and verification";
+  if (name === "run") return "Run Lean or Hotfix through risk-based review, test delivery and independent verification";
   if (name === "init") return "Initialize a cc-nexs Lean feature";
-  if (name === "hotfix") return "Run the cc-nexs P0/P1/P2/P3 hotfix workflow through isolated Pi subagents";
+  if (name === "hotfix") return "Repair a scoped Hotfix and verify the deployed user path";
   if (name === "doctor") return "Validate cc-nexs workspace and Pi subagent prerequisites";
   if (name === "release-test") return "Deliver exact candidates to test/CI first; verify after deployment or record recoverable manual verification";
   return `Execute the cc-nexs ${name} workflow`;
@@ -66,7 +66,7 @@ function piInvocation(): { command: string; args: string[] } {
 
 export default function ccNexsPiExtension(pi: ExtensionAPI) {
   process.env.CC_NEXS_RUNTIME = "pi";
-  process.env.CC_NEXS_PLUGIN_ROOT = PACKAGE_ROOT;
+  process.env.CC_NEXS_PLUGIN_ROOT = resolve(PACKAGE_ROOT, "dist/preset-standard");
 
   // cc_nexs_dispatch runs each role in its own Pi process tagged with this variable.
   const qualifiedChildRole = process.env[PI_CHILD_ROLE_ENV] || "";
@@ -183,7 +183,7 @@ export default function ccNexsPiExtension(pi: ExtensionAPI) {
   if (!childRole) pi.registerTool({
     name: "cc_nexs_models",
     label: "cc-nexs models",
-    description: "Read available models from this Pi session without inference or credentials. Use before cc-nexs role dispatch.",
+    description: "Read available models from this Pi session without inference or credentials. Use when the cached catalog is missing or invalidated.",
     parameters: Type.Object({}),
     async execute(_id, _params, _signal, _update, ctx) {
       const snapshot = {

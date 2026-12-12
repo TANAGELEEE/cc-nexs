@@ -4,6 +4,50 @@
 
 const TERMINAL = new Set(['COMPLETE']);
 
+// A recorded result, including the round and the candidate, is the only input
+// to these transitions. The text in a plan or BUG file cannot override it.
+const REVIEWS = [
+  ['CONSOLIDATED_REVIEW', 'PARSE_CONSOLIDATED_REVIEW', 'CONSOLIDATED_REVIEW_BLOCKED', 'consolidated'],
+  ['REVIEW_CLOSURE', 'PARSE_REVIEW_CLOSURE', 'REVIEW_CLOSURE_BLOCKED', 'closure'],
+  ['GATEWAY_B_DELTA_REVIEW', 'PARSE_GATEWAY_B_DELTA_REVIEW', 'GATEWAY_B_DELTA_REVIEW_BLOCKED', 'gateway-b-delta'],
+  ['HOTFIX_REVIEWING', 'PARSE_HOTFIX_REVIEW', 'HOTFIX_REVIEW_BLOCKED', 'consolidated'],
+  ['HOTFIX_DELTA_REVIEW', 'PARSE_HOTFIX_DELTA_REVIEW', 'HOTFIX_DELTA_REVIEW_BLOCKED', 'closure'],
+];
+export const REVIEW_STATES = new Set(REVIEWS.flatMap(([active, parse]) => [active, parse]));
+
+function nextReviewStep(state, review = {}) {
+  const [active, parse, blocked, round] = REVIEWS.find(([a, b]) => a === state || b === state);
+  if (!review.exact || !['passed', 'blocked'].includes(review.status) || (review.round && review.round !== round)) {
+    return { next: state, role: null, action: 'record_review', round };
+  }
+  const ready = active.startsWith('HOTFIX_') ? 'HOTFIX_CANDIDATE_READY' : 'CANDIDATE_READY';
+  return { next: state === active ? parse : review.status === 'passed' ? ready : blocked, role: null, action: 'continue' };
+}
+
+// Local verification can finish on either side of the state transition (e.g.
+// after a sync or a restart). Never infer a pass from the state name.
+const LOCAL_STEP = {
+  IMPLEMENTING: 'LOCAL_VERIFYING',
+  REVIEW_FIXING: 'LOCAL_REVERIFYING',
+  TEST_FIXING: 'LOCAL_REVERIFYING',
+  GATEWAY_B_FIXING: 'GATEWAY_B_LOCAL_REVERIFYING',
+  HOTFIX_IMPLEMENTED: 'HOTFIX_LOCAL_VERIFYING',
+  HOTFIX_FIXING: 'HOTFIX_LOCAL_REVERIFYING',
+};
+const REPAIR_CONTEXT = {
+  REVIEW_FIXING: 'review',
+  TEST_FIXING: 'test',
+  GATEWAY_B_FIXING: 'gateway_b',
+  HOTFIX_FIXING: 'hotfix_fix',
+};
+const LOCAL_FAILURE = {
+  LOCAL_VERIFYING: 'LOCAL_VERIFY_FAILED',
+  LOCAL_REVERIFYING: 'LOCAL_REVERIFY_FAILED',
+  GATEWAY_B_LOCAL_REVERIFYING: 'LOCAL_REVERIFY_FAILED',
+  HOTFIX_LOCAL_VERIFYING: 'HOTFIX_LOCAL_VERIFY_FAILED',
+  HOTFIX_LOCAL_REVERIFYING: 'HOTFIX_LOCAL_REVERIFY_FAILED',
+};
+
 /**
  * Decide the next state and the role/action to invoke for a Lean or Hotfix task.
  *
@@ -37,13 +81,24 @@ export function nextStep({
   workflow = {},
   mode = 'lean',
 }) {
+  if (!['lean', 'hotfix'].includes(mode)) throw new Error(`[cc-nexs] unsupported mode: ${mode}`);
+  if (REVIEW_STATES.has(state)) return nextReviewStep(state, workflow.review);
+  const local = workflow.local_verification;
+  if (local && Object.hasOwn(local, 'status')) {
+    const verifying = LOCAL_STEP[state] || state;
+    const recorded = local.exact && ['passed', 'deferred_to_test', 'failed'].includes(local.status)
+      && (!REPAIR_CONTEXT[state] || local.context === REPAIR_CONTEXT[state]);
+    if (state === 'HOTFIX_IMPLEMENTING' && recorded) return { next: 'HOTFIX_IMPLEMENTED', role: null, action: 'continue' };
+    if (Object.hasOwn(LOCAL_FAILURE, verifying)) {
+      if (!recorded) return { next: verifying, role: null, action: 'verify_local' };
+      if (local.status === 'failed') return { next: LOCAL_FAILURE[verifying], role: null, action: 'continue' };
+      if (state !== verifying) return { next: verifying, role: null, action: 'continue' };
+    }
+  }
   if (mode === 'lean') {
     return nextStepLean({ state, counters, thresholds, enabledRoles, humanGateApproved, workflow });
   }
-  if (mode === 'hotfix') {
-    return nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow });
-  }
-  throw new Error(`[cc-nexs] unsupported mode: ${mode}`);
+  return nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow });
 }
 
 function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = {} }) {
@@ -51,7 +106,6 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
   const developer = has('hotfix-developer') ? 'hotfix-developer' : has('lean-developer') ? 'lean-developer' : null;
   const reviewer = has('hotfix-reviewer') ? 'hotfix-reviewer' : has('lean-reviewer') ? 'lean-reviewer' : null;
   const verifier = has('hotfix-verifier') ? 'hotfix-verifier' : has('lean-verifier') ? 'lean-verifier' : reviewer;
-  const severity = workflow.hotfix?.severity || workflow.hotfix_severity || null;
   const releaseApproved = workflow.release_approved === true;
   const deltaAttempts = Number(workflow.hotfix?.delta_attempts || 0);
   const testFailures = Number(counters.fix_per_bug?.HOTFIX_TEST || 0);
@@ -90,8 +144,6 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
         return { next: 'HOTFIX_REVIEWING', role: null, action: 'continue' };
       }
       return { next: 'HOTFIX_REVIEWING', role: reviewer, action: 'review_hotfix' };
-    case 'HOTFIX_REVIEWING':
-      return { next: 'PARSE_HOTFIX_REVIEW', role: null, action: 'parse_review_conclusion' };
     case 'HOTFIX_REVIEW_BLOCKED':
     case 'HOTFIX_TEST_FAILED':
     case 'HOTFIX_CHANGE_REQUESTED':
@@ -106,8 +158,6 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
         return { next: 'HOTFIX_DELTA_REVIEW', role: null, action: 'continue' };
       }
       return { next: 'HOTFIX_DELTA_REVIEW', role: reviewer, action: 'review_hotfix_delta' };
-    case 'HOTFIX_DELTA_REVIEW':
-      return { next: 'PARSE_HOTFIX_DELTA_REVIEW', role: null, action: 'parse_review_conclusion' };
     case 'HOTFIX_DELTA_REVIEW_BLOCKED':
     case 'HOTFIX_P3_BOUNDARY_BLOCKED':
     case 'HUMAN_INTERVENTION':
@@ -131,6 +181,7 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
         return { next: 'HOTFIX_TEST_FAILED', role: null, action: 'continue' };
       }
       return { next: state, role: null, action: 'await_human', stop: true };
+    case 'PARSE_HOTFIX_TEST':
     case 'HOTFIX_TEST_VERIFYING':
       if (workflow.test_release?.status === 'verified') {
         return { next: 'HOTFIX_TEST_VERIFIED', role: null, action: 'continue' };
@@ -141,7 +192,7 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
       if (workflow.test_release?.status === 'deployed_needs_manual_verification') {
         return { next: 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', role: null, action: 'await_human', stop: true };
       }
-      return { next: 'PARSE_HOTFIX_TEST', role: null, action: 'parse_test_conclusion' };
+      return { next: state, role: null, action: 'record_test_verification' };
     case 'HOTFIX_TEST_VERIFIED':
       return { next: 'HOTFIX_RELEASE_PENDING_HUMAN', role: null, action: 'await_release_approval', stop: true };
     case 'HOTFIX_RELEASE_PENDING_HUMAN':
@@ -180,7 +231,7 @@ function nextHotfixTestReleaseStep({ workflow, verifier }) {
   if (status === 'deployed_needs_manual_verification') {
     return { next: 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', role: null, action: 'await_human', stop: true };
   }
-  if (policy === 'manual' || release.prerequisites_met === false) {
+  if (policy !== 'auto_if_ready' || release.prerequisites_met === false) {
     return { next: 'HOTFIX_TEST_RELEASE', role: null, action: 'await_deploy_approval', stop: true };
   }
   return { next: 'HOTFIX_TEST_RELEASE', role: null, action: 'release_test_hotfix' };
@@ -195,8 +246,8 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
   const verifier = has('lean-verifier') ? 'lean-verifier' : reviewer;
   const planApproved = workflow.plan_approved ?? humanGateApproved;
   const releaseApproved = workflow.release_approved === true;
-  // Every Lean candidate is verified in test first; a code Review follows only where
-  // the review policy requires one (high/critical plans, sensitive paths).
+  // Required Reviews precede test. Older candidates that reached test without
+  // one are reconciled in TEST_VERIFIED.
   const reviewRequired = workflow.review?.required !== false;
   const reviewStatus = workflow.review?.status || workflow.review_status || 'idle';
   const reviewExact = workflow.review?.exact === true;
@@ -211,6 +262,14 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
   const derivedPending = workflow.derived_binding?.status === 'pending';
 
   if (TERMINAL.has(state)) return { next: state, role: null, action: 'noop' };
+  if (reviewRequired && ['LOCAL_REVERIFYING', 'GATEWAY_B_LOCAL_REVERIFYING'].includes(state)) {
+    if (reviewExact && workflow.review?.round === 'consolidated') {
+      return { next: 'CONSOLIDATED_REVIEW', role: null, action: 'continue' };
+    }
+    if (workflow.review?.has_baseline === false && !reviewExact && !reviewCarried) {
+      return { next: 'CONSOLIDATED_REVIEW', role: reviewer, action: 'review_candidate' };
+    }
+  }
   if (state === 'REVIEW_CLOSURE_BLOCKED') {
     return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'review', stop: true };
   }
@@ -226,9 +285,14 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
     case 'INIT':
       return { next: 'PLANNING', role: planner, action: 'draft_plan' };
     case 'PLANNING':
+      if (workflow.plan_issue) return { next: state, role: planner, action: 'correct_plan', issue: workflow.plan_issue };
+      if (['optional', 'carry'].includes(workflow.plan_review)) {
+        return { next: state, role: null, action: 'record_plan_review', policy: workflow.plan_review };
+      }
       return { next: 'PLAN_REVIEWING', role: planReviewer, action: 'review_plan' };
     case 'PLAN_REVIEWING':
-      return { next: 'PARSE_PLAN_REVIEW', role: null, action: 'parse_plan_review_conclusion' };
+    case 'PARSE_PLAN_REVIEW':
+      return { next: state, role: null, action: 'record_plan_review' };
     case 'PLAN_REVIEW_BLOCKED':
       return { next: 'PLANNING', role: planner, action: 'revise_plan' };
     case 'PLAN_PENDING_HUMAN':
@@ -258,8 +322,6 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       }
       if (reviewCarried) return { next: 'CANDIDATE_READY', role: null, action: 'continue_to_test' };
       return { next: 'CONSOLIDATED_REVIEW', role: reviewer, action: 'review_candidate' };
-    case 'CONSOLIDATED_REVIEW':
-      return { next: 'PARSE_CONSOLIDATED_REVIEW', role: null, action: 'parse_review_conclusion' };
     case 'CONSOLIDATED_REVIEW_BLOCKED':
       return { next: 'REVIEW_FIXING', role: developer, action: 'fix_review' };
     case 'REVIEW_FIXING':
@@ -283,8 +345,6 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       }
       if (reviewCarried) return { next: 'CANDIDATE_READY', role: null, action: 'continue_to_test' };
       return { next: 'REVIEW_CLOSURE', role: reviewer, action: 'review_delta' };
-    case 'REVIEW_CLOSURE':
-      return { next: 'PARSE_REVIEW_CLOSURE', role: null, action: 'parse_review_conclusion' };
     case 'CANDIDATE_READY':
       if (testReleaseStatus === 'verified' && testExact && reviewSatisfied && !derivedPending) {
         return { next: 'RELEASE_PENDING_HUMAN', role: null, action: 'await_release_approval', stop: true };
@@ -310,6 +370,7 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
         return { next: 'TEST_VERIFY_FAILED', role: null, action: 'continue' };
       }
       return { next: state, role: null, action: 'await_human', stop: true };
+    case 'PARSE_TEST_VERIFY':
     case 'TEST_VERIFYING':
       if (testReleaseStatus === 'verified') {
         return { next: 'TEST_VERIFIED', role: null, action: 'continue' };
@@ -320,7 +381,7 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       if (testReleaseStatus === 'deployed_needs_manual_verification') {
         return { next: 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', role: null, action: 'await_human', stop: true };
       }
-      return { next: 'PARSE_TEST_VERIFY', role: null, action: 'parse_test_conclusion' };
+      return { next: state, role: null, action: 'record_test_verification' };
     case 'TEST_VERIFY_FAILED':
       return { next: 'TEST_FIXING', role: developer, action: 'fix_test' };
     case 'TEST_VERIFIED':
@@ -348,8 +409,6 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       }
       if (reviewCarried) return { next: 'CANDIDATE_READY', role: null, action: 'continue_to_test' };
       return { next: 'GATEWAY_B_DELTA_REVIEW', role: reviewer, action: 'review_gateway_b_delta' };
-    case 'GATEWAY_B_DELTA_REVIEW':
-      return { next: 'PARSE_GATEWAY_B_DELTA_REVIEW', role: null, action: 'parse_review_conclusion' };
     case 'GATEWAY_B_DELTA_REVIEW_BLOCKED':
       return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'gateway_b_review', stop: true };
     case 'BASE_MERGING':
@@ -376,9 +435,6 @@ function nextTestReleaseStep({ workflow, verifier, initial, regression, verified
   const status = release.status || 'idle';
   const attempt = Number(release.attempt || 0);
 
-  if (policy === 'disabled') {
-    return { ...initial, role: verifier };
-  }
   if (status === 'verified') return { ...verified, role: verified.role ?? null };
   if (status === 'succeeded') {
     return { ...(attempt > 1 ? regression : initial), role: verifier };
@@ -394,7 +450,7 @@ function nextTestReleaseStep({ workflow, verifier, initial, regression, verified
   if (status === 'deployed_needs_manual_verification') {
     return { next: 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', role: null, action: 'await_human', stop: true };
   }
-  if (policy === 'manual' || release.prerequisites_met === false) {
+  if (policy !== 'auto_if_ready' || release.prerequisites_met === false) {
     return { next: 'TEST_RELEASE', role: null, action: 'await_deploy_approval', stop: true };
   }
   return { next: 'TEST_RELEASE', role: null, action: 'release_test' };
@@ -408,9 +464,7 @@ export const STATES = {
 // parse outcomes, local-verification failures, release results, and base drift. `advance`
 // accepts only these (or nextStep's own `next`); anything else is a human-authorized recovery.
 const LEAN_OUTCOMES = {
-  PLANNING: ['PLAN_REVIEWING', 'PLAN_PENDING_HUMAN'],
-  PLAN_REVIEWING: ['PARSE_PLAN_REVIEW', 'PLAN_PENDING_HUMAN', 'PLAN_REVIEW_BLOCKED'],
-  PARSE_PLAN_REVIEW: ['PLAN_PENDING_HUMAN', 'PLAN_REVIEW_BLOCKED'],
+  PLANNING: ['PLAN_REVIEWING'],
   IMPLEMENTING: ['LOCAL_VERIFYING', 'LOCAL_VERIFY_FAILED'],
   LOCAL_VERIFYING: ['CANDIDATE_READY', 'CONSOLIDATED_REVIEW', 'LOCAL_VERIFY_FAILED'],
   REVIEW_FIXING: ['LOCAL_REVERIFYING', 'LOCAL_REVERIFY_FAILED'],
@@ -418,17 +472,11 @@ const LEAN_OUTCOMES = {
   LOCAL_REVERIFYING: ['CANDIDATE_READY', 'REVIEW_CLOSURE', 'LOCAL_REVERIFY_FAILED'],
   GATEWAY_B_FIXING: ['GATEWAY_B_LOCAL_REVERIFYING', 'LOCAL_REVERIFY_FAILED'],
   GATEWAY_B_LOCAL_REVERIFYING: ['CANDIDATE_READY', 'GATEWAY_B_DELTA_REVIEW', 'LOCAL_REVERIFY_FAILED'],
-  CONSOLIDATED_REVIEW: ['PARSE_CONSOLIDATED_REVIEW'],
-  PARSE_CONSOLIDATED_REVIEW: ['CANDIDATE_READY', 'CONSOLIDATED_REVIEW_BLOCKED'],
-  REVIEW_CLOSURE: ['PARSE_REVIEW_CLOSURE'],
-  PARSE_REVIEW_CLOSURE: ['CANDIDATE_READY', 'REVIEW_CLOSURE_BLOCKED'],
-  GATEWAY_B_DELTA_REVIEW: ['PARSE_GATEWAY_B_DELTA_REVIEW'],
-  PARSE_GATEWAY_B_DELTA_REVIEW: ['CANDIDATE_READY', 'GATEWAY_B_DELTA_REVIEW_BLOCKED'],
   CANDIDATE_READY: ['TEST_RELEASE', 'RELEASE_PENDING_HUMAN', 'BASE_CHANGED'],
   TEST_RELEASE: ['TEST_VERIFYING', 'TEST_VERIFIED', 'TEST_MERGE_CONFLICT', 'TEST_RELEASE_BLOCKED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
   TEST_MERGE_CONFLICT: ['TEST_RELEASE'],
   TEST_RELEASE_BLOCKED: ['TEST_RELEASE'],
-  TEST_VERIFYING: ['PARSE_TEST_VERIFY', 'TEST_VERIFIED', 'TEST_VERIFY_FAILED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
+  TEST_VERIFYING: ['TEST_VERIFIED', 'TEST_VERIFY_FAILED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
   PARSE_TEST_VERIFY: ['TEST_VERIFIED', 'TEST_VERIFY_FAILED'],
   TEST_DEPLOYED_NEEDS_MANUAL_VERIFY: ['TEST_VERIFIED', 'TEST_VERIFY_FAILED', 'RELEASE_PENDING_HUMAN'],
   TEST_VERIFIED: ['CONSOLIDATED_REVIEW', 'RELEASE_PENDING_HUMAN', 'TEST_FIXING', 'BASE_CHANGED'],
@@ -438,20 +486,16 @@ const LEAN_OUTCOMES = {
 };
 const HOTFIX_OUTCOMES = {
   HOTFIX_IMPLEMENTING: ['HOTFIX_IMPLEMENTED'],
-  HOTFIX_IMPLEMENTED: ['HOTFIX_LOCAL_VERIFYING'],
+  HOTFIX_IMPLEMENTED: ['HOTFIX_LOCAL_VERIFYING', 'HOTFIX_LOCAL_VERIFY_FAILED'],
   HOTFIX_LOCAL_VERIFYING: ['HOTFIX_REVIEWING', 'HOTFIX_CANDIDATE_READY', 'HOTFIX_LOCAL_VERIFY_FAILED'],
   HOTFIX_LOCAL_VERIFY_FAILED: ['HOTFIX_IMPLEMENTED'],
-  HOTFIX_REVIEWING: ['PARSE_HOTFIX_REVIEW'],
-  PARSE_HOTFIX_REVIEW: ['HOTFIX_CANDIDATE_READY', 'HOTFIX_REVIEW_BLOCKED'],
   HOTFIX_FIXING: ['HOTFIX_LOCAL_REVERIFYING', 'HOTFIX_LOCAL_REVERIFY_FAILED'],
   HOTFIX_LOCAL_REVERIFYING: ['HOTFIX_DELTA_REVIEW', 'HOTFIX_CANDIDATE_READY', 'HOTFIX_LOCAL_REVERIFY_FAILED'],
-  HOTFIX_DELTA_REVIEW: ['PARSE_HOTFIX_DELTA_REVIEW'],
-  PARSE_HOTFIX_DELTA_REVIEW: ['HOTFIX_CANDIDATE_READY', 'HOTFIX_DELTA_REVIEW_BLOCKED'],
   HOTFIX_CANDIDATE_READY: ['HOTFIX_TEST_RELEASE'],
   HOTFIX_TEST_RELEASE: ['HOTFIX_TEST_VERIFYING', 'HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_MERGE_CONFLICT', 'HOTFIX_TEST_RELEASE_BLOCKED', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
   HOTFIX_TEST_MERGE_CONFLICT: ['HOTFIX_TEST_RELEASE'],
   HOTFIX_TEST_RELEASE_BLOCKED: ['HOTFIX_TEST_RELEASE'],
-  HOTFIX_TEST_VERIFYING: ['PARSE_HOTFIX_TEST', 'HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_FAILED', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
+  HOTFIX_TEST_VERIFYING: ['HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_FAILED', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
   PARSE_HOTFIX_TEST: ['HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_FAILED'],
   HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY: ['HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_FAILED', 'HOTFIX_RELEASE_PENDING_HUMAN'],
   HOTFIX_TEST_VERIFIED: ['HOTFIX_RELEASE_PENDING_HUMAN', 'HOTFIX_BASE_CHANGED'],
@@ -462,12 +506,14 @@ const HOTFIX_OUTCOMES = {
 
 // Whether `advance` may move a task from `from` to `to` without a recovery authorization.
 // Escalating to HUMAN_INTERVENTION is always allowed; leaving it is a human decision.
-export const REVIEW_STATES = new Set(['CONSOLIDATED_REVIEW', 'REVIEW_CLOSURE', 'GATEWAY_B_DELTA_REVIEW', 'HOTFIX_REVIEWING', 'HOTFIX_DELTA_REVIEW']);
-
 export function isAllowedTransition({ mode, from, to, next, reviewRequired = true }) {
   if (to === 'HUMAN_INTERVENTION') return true;
   if (from === 'HUMAN_INTERVENTION') return false;
   if (to === next) return true;
+  if (REVIEW_STATES.has(from)) return false;
+  // An alternate outcome must never manufacture a gate, a verification pass
+  // or a completed merge. Their evidence determines the unique next state.
+  if (/(?:^|_)(?:CANDIDATE_READY|TEST_VERIFIED|RELEASE_PENDING_HUMAN|BASE_MERGING|COMPLETE)$/.test(to)) return false;
   // A Review state is an outcome only for a candidate that needs a Review.
   if (!reviewRequired && REVIEW_STATES.has(to)) return false;
   const outcomes = mode === 'hotfix' ? HOTFIX_OUTCOMES : LEAN_OUTCOMES;

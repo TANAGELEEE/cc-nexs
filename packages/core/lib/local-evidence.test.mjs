@@ -65,8 +65,11 @@ test('lint, type check and compile rows cannot be deferred to test', () => {
     '| LV-005 | AC-002 | browser | browser: npm run dev @ /seller | page loads |',
     '', '| Check | AC | Type | Command/Driver | Pass criteria |', '|---|---|---|---|---|',
     '| LV-006 | AC-003 | lint/typecheck | pnpm check | 0 |',
+    '', '| Check | Repository | 型別 | Command/Driver |',
+    '| fix | api | 編譯 | make |',
+    '| check | api | 類型檢查 | tsc |',
   ].join('\n');
-  assert.deepEqual(compileLevelChecks(scope), ['LV-001', 'LV-002', 'LV-004', 'LV-006']);
+  assert.deepEqual(compileLevelChecks(scope), ['LV-001', 'LV-002', 'LV-004', 'LV-006', 'fix', 'check']);
   const defer = (check) => ({ check, result: 'deferred_to_test', reason: 'errors outside the diff', test_action: 'CI typecheck' });
   assert.throws(() => assertCompileChecksNotDeferred([defer('LV-002')], compileLevelChecks(scope)), /LV-002 is a lint, type check or compile row and cannot be deferred/);
   assert.doesNotThrow(() => assertCompileChecksNotDeferred([defer('LV-005'), { check: 'LV-002', result: 'baseline_failed' }], compileLevelChecks(scope)));

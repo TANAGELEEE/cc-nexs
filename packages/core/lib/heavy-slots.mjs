@@ -15,7 +15,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
-import { resolveCliCommand } from './review-panel.mjs';
+import { resolveCliCommand } from './cli-command.mjs';
 
 const DEFAULTS = { slots: 2, wait_minutes: 60, node_max_old_space_mb: 4096, java_max_heap: '2g' };
 const POLL_MS = 5000;
@@ -87,14 +87,14 @@ export function heavyEnv(env, settings) {
   return next;
 }
 
-export function runHeavy({ cwd = process.cwd(), command = [], env = process.env, spawn = spawnSync, sleep = sleepSync } = {}) {
+export function runHeavy({ cwd = process.cwd(), command = [], env = process.env, platform = process.platform, spawn = spawnSync, sleep = sleepSync } = {}) {
   if (command.length === 0) throw new Error('usage: heavy -- <command> [args...]');
   const root = findWorkspaceRoot(cwd);
   const settings = heavySettings(loadCandidateConfig(root));
   const slot = acquireHeavySlot({ root, slots: settings.slots, label: command.join(' ').slice(0, 120), waitMs: settings.wait_minutes * 60000, sleep });
   try {
-    const resolved = resolveCliCommand(command[0], command.slice(1));
-    const result = spawn(resolved.command, resolved.args, { cwd, stdio: 'inherit', env: heavyEnv(env, settings) });
+    const resolved = resolveCliCommand(command[0], command.slice(1), { cwd, env, platform, allowPythonLauncher: true });
+    const result = spawn(resolved.command, resolved.args, { cwd, stdio: 'inherit', env: { ...heavyEnv(env, settings), ...resolved.env } });
     if (result.error) throw new Error(`[cc-nexs] could not run ${command[0]}: ${result.error.message}`);
     return { kind: 'heavy', ran: command[0], slot: slot.slot, waited_ms: slot.waitedMs, status: result.status ?? 1, signal: result.signal || null };
   } finally {

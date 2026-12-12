@@ -1,25 +1,35 @@
 # Workflow ablation
 
-This change removes redundant controls, not independent Review or release authorization.
-It is a deterministic regression experiment, not a measured model-speed benchmark.
+## What changed in 0.21
 
-| Removed behavior | Replacement | Check |
-| --- | --- | --- |
-| Any newer base requires a new tested candidate | Preserve the exact candidate; integrate disjoint base paths without another test attempt | Approval controller tests preserve test evidence and prove both source ancestries |
-| Base path overlap can silently bypass revalidation | Keep `BASE_CHANGED` for overlapping paths | Negative test proves no push or candidate mutation |
-| Public `init-hotfix` duplicates `hotfix` | `hotfix` calls the retained internal initialization controller | Hotfix lifecycle tests and cross-runtime entry validation |
-| Codex imports both legacy commands and native adapters | Codex-only package with `command-docs/`, no legacy `commands/` discovery | Native document parity plus isolated installer smoke |
-| Sprint line/commit quotas and automatic squash | AC/dependency-based slices; immutable verified candidates | Source cleanup, generated plugin parity |
-| Sprint completion requires final test acceptance before delivery | Local completion, then requirement-level final acceptance | Existing final-only state-machine regression suite |
+The controller owns initialization and evidence-backed transitions. Keep the same human authorization, role permissions and exact candidate across comparisons.
 
-Keep `approve-plan`, `approve-spec`, `approve-deploy`, `approve-release`, migrations,
-and role entry points: they still have live state-machine or compatibility callers.
-Removing them would change supported modes or break recovery, not merely reduce duplication.
-The internal `init-hotfix` CLI still creates safe worktrees and BUG state; it never reserves
-a feature number or pushes a placeholder.
+| Question | Control | Variant | What to inspect |
+|---|---|---|---|
+| Does routing reduce manual work? | Explicit `advance` calls | `next` and evidence commands with `--advance` | State and evidence at each gate, recovery input, manual controller calls |
+| Does reusing the host help routine work? | `workflow.delegation: isolated` | `adaptive` | Actual executor, role launches, handoff delay, scope violations |
+| Does dividing verification improve coverage? | The same configured panel with `verify.strategy: full` | `complementary` | Unique user journeys, independent observations, missed regressions and reruns |
+| Which instructions matter? | Existing short prompts | Change one instruction group at a time | Task completion, user interventions, runtime tokens, escaped defects and rework |
 
-Limits: disjoint file paths cannot prove semantic independence. Known cross-file contracts,
-schema/configuration dependencies, real conflicts, and changed candidates still require
-affected validation. A concurrent push rejection remains recoverable, without force push.
-Old in-flight tasks and their approved scope are not rewritten automatically. No elapsed-time,
-token, or model-performance improvement is claimed without a comparable task replay.
+Use identical starting commits, requirements, runtime, model, effort, tools, account capabilities, fixtures and deployment topology. Start each run with clean context and independent test data. Keep the same reviewers and consumer checks. Alternate run order and record infrastructure failures separately. Only compare adaptive runs that really changed execution. A matching final answer alone cannot establish a successful release.
+
+## Reproducible checks
+
+Run `pnpm build`, `pnpm test:hooks` and `pnpm smoke:runtime-contract`. The smoke uses temporary Git remotes, a fixture deployment driver and executable checks. It exercises both workflows, the approval boundaries, a missing login followed by recovery on the same deployment, two complementary checks, and final document paths. It does not call a model or a live deployment service.
+
+Inspect `cc-nexs stats <id>` for active time, gate approvals, automatic transitions, review rounds, deployment waits, acceptance, manual blockers and the latest recorded evidence categories. One automatic transition is a ledger event. Several can happen in one call. Use the runtime transcript for invocation counts, actual tokens, all user interventions and any later defects. Keep local passes, live observations, carried checks and authorized waivers separate.
+
+## Source text measurement
+
+Compare the same three shared files in the previous release and this one from the repository root. Use the desired two Git revisions as arguments, for example `HEAD^ HEAD` immediately after the release commit.
+
+```sh
+for rev in HEAD^ HEAD; do
+  git show "$rev:packages/core/commands/run.md" > /dev/null || exit 1
+  for prompt_file in commands/run.md rules/run-lean.md rules/model-discovery.md; do
+    git show "$rev:packages/core/$prompt_file"
+  done | node --input-type=module -e 'process.stdin.setEncoding("utf8"); let s=""; for await (const part of process.stdin) s+=part; console.log([...s].length)'
+done
+```
+
+The 0.20 to 0.21 comparison is 60,365 to 13,816 Unicode characters for that set. It excludes role prompts, generated adapters, project instructions and runtime context. No elapsed-time, token or quality improvement can be inferred from text length alone.

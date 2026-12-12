@@ -9,6 +9,7 @@ import {
   approvedPlanTestDelivery,
   approvedPlanRiskTier,
   assertPlanApprovalCurrent,
+  assertRequirementTraceability,
   inspectPlanRiskBinding,
   isSensitivePlanPath,
   planApprovalBinding,
@@ -129,4 +130,21 @@ test('sensitive paths match infrastructure files and whole directory names only'
     'sa-deployment/sa-dp-claw/src/main/java/com/example/claw/ClawController.java', 'src/pages/BillingPage.tsx',
     'src/lib/author.ts', 'src/hooks/useCreditSummary.ts', 'src/lib/seo/schema.ts', 'src/billing.ts', 'src/app/page.tsx',
   ]) assert.equal(isSensitivePlanPath(path), false, path);
+});
+
+test('ACs need a task and at least one planned evidence source, with both gates in the plan', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cc-nexs-plan-coverage-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'requirements.md'), '| AC-001 | rollback |\n| AC-002 | download |\n');
+  const check = (...rows) => {
+    writeFileSync(join(root, 'plan.md'), ['<!-- APPROVAL-SCOPE START -->', '| T-001 | AC-001, AC-002 |', ...rows, '<!-- APPROVAL-SCOPE END -->'].join('\n'));
+    return assertRequirementTraceability(root);
+  };
+  const local = '| LV-001 | AC-001 |';
+  const test = '| TV-003a | AC-002 |';
+  assert.deepEqual(check(local, test), ['AC-001', 'AC-002']);
+  assert.throws(() => check(local, test, test), /duplicate LV or TV/);
+  assert.throws(() => check('| LV-001 | AC-001, AC-002 |'), /real environment/);
+  assert.throws(() => check('| TV-001 | AC-001, AC-002 |'), /needs local/);
+  assert.throws(() => check(local, '| TV-001 | AC-003 | AC-002 in prose |'), /local or test check: AC-002.*not in requirements.md: AC-003/);
 });

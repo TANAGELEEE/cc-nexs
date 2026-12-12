@@ -4,11 +4,11 @@ cc-nexs ships a Codex plugin beside the Claude Code plugin. Both consume the sam
 
 ## Runtime isolation and models
 
-Inside Codex, every role is dispatched as an independent native agent. The plugin does not start Claude Code and does not recursively invoke the Codex CLI. Implementer and reviewer contexts always remain isolated.
+Codex uses native agents for isolated roles. With `workflow.delegation: adaptive` a routine Planner or authorized Developer may work in the host session when `dispatch` returns `execution=adaptive` and the host can apply the same model, effort and permissions. Set `isolated` to always delegate. Reviews, judgments and test acceptance remain independent.
 
 The public preset stores portable profiles only. Private project or feature config may assign each role a concrete model and reasoning effort. Automatic routing uses the shared deterministic core: Explicit Lean high/critical can route the first Planner to `escalated`; risk discovered in the plan upgrades the Plan Reviewer and subsequent Reviewer without starting a second Planner; Hotfix P0/P1 upgrades Reviewer; a feature role profile remains the final override. The public `escalated` profile is `inherit + xhigh`, so a project must override that profile to switch to a concrete stronger model. Use only models exposed by the current native-agent override surface; top-level model-catalog visibility alone is not sufficient.
 
-Inside Claude Code, all Lean and Hotfix roles use isolated Claude subagents, so Developer, Plan Reviewer, and Reviewer can use the same Claude model at different effort levels or different Claude models. Cross-vendor adversarial review is out of scope; use the separate `nexs-sop` skill when it is required.
+Inside Claude Code, delegated roles use isolated Claude subagents, so Developer, Plan Reviewer, and Reviewer can use the same Claude model at different effort levels or different Claude models. Cross-vendor adversarial review is out of scope; use the separate `nexs-sop` skill when it is required.
 
 ## Artifact Layout
 
@@ -93,14 +93,14 @@ Generated Codex skills explicitly forbid relocating these paths.
 
 `mode=lean` keeps the low-token chain explicit:
 
-1. Planner creates one requirements document and one plan document, with optional parallel read-only research.
-2. An independent Plan Reviewer checks the plan against the requirements and the code; a blocked plan gets one revision and re-review, and open findings go to Gateway A.
-3. Gateway A binds both documents by hash, requires the plan review for that exact plan, and refuses acceptance criteria that do not trace to a task, a local check, and a test check.
-4. Developers execute non-overlapping plan tasks in per-repository worktrees and feature branches.
-5. A deterministic local driver runs the available checks. If Lean has no driver, the parent runs only plan-approved commands and records exact command/exit/proof evidence; environment-only checks become structured `deferred_to_test` rather than repeated blockers. Hotfix may also record direct evidence for its frozen scope matrix; every required command must match and pass, and Hotfix cannot defer checks.
-6. The exact candidate is integrated to test and CI/deployment runs before any browser preflight.
-7. The deployed environment is verified independently; a local web may target the deployed test backend. Missing browser/login/URL capability records recoverable `manual_required` instead of blocking delivery.
-8. Where `review.policy` requires it (high/critical plans, sensitive paths), one independent consolidated Review runs before step 6's test integration and reports all P0/P1 blockers; a repair carries that Review when every blocking finding has a passing check of its id and no sensitive path changed, and gets one delta closure otherwise.
+1. `init-lean` reserves the feature, creates worktrees and initializes progress. The Planner uses `environment` to check the intended target, access and fixtures.
+2. The Planner drafts requirements and a plan. High/critical plans get an independent review with at most one revision. Eligible low/medium plans can record a skipped review.
+3. Gateway A binds the exact documents. Each AC needs a task and LV or TV evidence. The plan needs both local and deployed checks.
+4. Developers implement in the assigned worktrees. `commit-candidate` records the full candidate diff relative to each base.
+5. Run the configured driver or register actual command results. Both modes can defer infrastructure-only gaps to test. Compile, type and lint checks stay local.
+6. Where policy requires it, run an independent consolidated Review and record the decision with `record-review --advance`.
+7. Integrate and deploy the exact candidate. Poll an existing attempt with `release-test <id> --resume --wait`.
+8. Verify the serving revision and actual consumer path independently. Keep local, deployed, carried and waived results separate. Preserve the attempt on a structured `manual_required` blocker.
 9. Gateway B binds the test-verified fingerprint (and the Review when required) before non-force base integration; docs are finalized last.
 
 Private model configuration uses ordinary nested YAML. The following intentionally uses the same model with stronger Review reasoning; set another model ID if heterogeneous Review is preferred:
@@ -137,7 +137,7 @@ Lean defaults to `auto_if_ready`; `--no-auto-test-release` explicitly opts out o
 `/cc-nexs:hotfix` starts an independent repair without reserving a shared feature number:
 
 - `hotfix` invokes the internal `init-hotfix` controller and creates `hotfix/<key>` and latest-base `.worktrees/<key>/<repo>/` assignments, plus one BUG document in docs; it never pushes placeholders.
-- Bind paths, severity, required P0/P1 AC/rollback fields, and the local verification matrix in that BUG. `progress.hotfix_document` identifies it; local machine files live in `.cc-nexs/hotfixes/<key>/`.
+- Bind paths, severity, required P0/P1 AC/rollback fields, local commands and deployed acceptance rows in that BUG. `progress.hotfix_document` identifies it; local machine files live in `.cc-nexs/hotfixes/<key>/`.
 - Run the configured driver or exact scope-bound commands with structured evidence (environment-only checks may be deferred to test), then an independent consolidated Review before test for P0/P1; P2/P3 are gated by test verification.
 - Deliver the exact candidate to test, verify it independently, then obtain Gateway B approval before integrating that candidate to configured bases.
 - If actual test deployment succeeded but verification requires unavailable environment capability, explicit user authorization may use `approve-release --test-exception` with exact local/Review, environment, and rollback evidence. Preserve `manual_required`; this authorizes base integration only, not production deployment.

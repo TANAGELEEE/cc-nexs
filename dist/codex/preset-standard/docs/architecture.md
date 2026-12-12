@@ -42,14 +42,14 @@ New progress defaults to `mode=lean + auto_if_ready`.
 
 Lean default chain:
 ```text
-INIT -> PLAN -> PLAN REVIEW -> Gateway A -> IMPLEMENT
--> LOCAL VERIFY -> one CONSOLIDATED REVIEW
+INIT -> PLAN -> risk-based PLAN REVIEW -> Gateway A -> IMPLEMENT
+-> LOCAL VERIFY -> CONSOLIDATED REVIEW when required
 -> TEST RELEASE -> TEST VERIFY -> Gateway B
 -> BASE MERGE -> COMPLETE
 ```
-Each repository uses `.worktrees/<id>-<slug>/<repo-id>` and `feature/<id>-<slug>`. Gateway A binds the requirements/plan scope and requires a plan review of that exact scope plus full acceptance-criteria traceability, while Gateway B binds the candidate fingerprint shared by local verification, centralized Review, and test acceptance.
+Each repository uses `.worktrees/<id>-<slug>/<repo-id>` and `feature/<id>-<slug>`. Gateway A binds the requirements/plan scope and requires a plan review of that exact scope plus full acceptance-criteria traceability, while Gateway B binds the candidate fingerprint shared by local verification, any required Review and test acceptance. Review risk uses all candidate paths relative to the assigned base. The path set includes both sides of renames and preserves changes across commits.
 
-Hotfix uses an independent `hotfix/<key>` branch and a latest-base worktree, directly maintaining the BUG file in the docs repo, without consuming a requirement number or publishing placeholder commits. State resides in the workspace `.cc-nexs/hotfixes/<key>/`, and the document is located via `progress.hotfix_document`; the legacy hotfix.md can still be restored. All levels require local verification, independent Review, precise test evidence, and Gateway B; P3 line counts serve only as a risk reference. Authorized-scope revisions use `revise-hotfix` to rebind in place while preserving history; contract extensions use `--promote-lean` to migrate alongside the BUG into Lean and return to Gateway A, preserving the original branch and key. Environment acceptance limitations after a real deployment may be handled through an explicitly authorized Gateway B exception, and must not be marked as test passed or authorized for production deployment by default.
+Hotfix uses an independent `hotfix/<key>` branch and a latest-base worktree, directly maintaining the BUG file in the docs repo, without consuming a requirement number or publishing placeholder commits. State resides in the workspace `.cc-nexs/hotfixes/<key>/`, and the document is located via `progress.hotfix_document`; the legacy hotfix.md can still be restored. All levels require local verification, test evidence and Gateway B. P0/P1 and projects with `review.policy: always` require independent Review. P3 line counts are only a risk reference. Authorized-scope revisions use `revise-hotfix` to rebind in place while preserving history; contract extensions use `--promote-lean` to migrate alongside the BUG into Lean and return to Gateway A, preserving the original branch and key. Environment acceptance limitations after a real deployment may be handled through an explicitly authorized Gateway B exception, and must not be marked as test passed or authorized for production deployment by default.
 
 ## Git Custodian
 
@@ -91,7 +91,7 @@ Async CI/CD can return immediately on the first run:
 ```json
 {"status":"pending","pipeline":{"id":"...","url":"..."}}
 ```
-At this point the status is `deploying`. `release-test --resume` polls using `operation=release_test_status` and the existing pipeline evidence; it will not re-integrate or trigger the pipeline again. It returns only after deployment is complete:
+When the driver reports `deploying`, `release-test <id> --resume --wait` polls the existing pipeline with `operation=release_test_status`. A single `--resume` polls once. If a host timeout interrupts polling, resume the same attempt without triggering another merge, push or pipeline. A successful response looks like this.
 ```json
 {
   "status": "succeeded",
@@ -100,11 +100,11 @@ At this point the status is `deploying`. `release-test --resume` polls using `op
   "environment_revision": {"api": "sha", "web": "sha"}
 }
 ```
-The other terminal states are `failed` or `deployed_needs_manual_verification`. `succeeded` and `deployed_needs_manual_verification` require a non-empty pipeline that cannot be rebound, an `environment=test` deployment, and an `environment_revision` that exactly matches every test integration commit; anything missing or inconsistent fails closed.
+The other terminal states are `failed` or `deployed_needs_manual_verification`. `succeeded` and `deployed_needs_manual_verification` require a non-empty pipeline that cannot be rebound, a deployment for the selected test environment, and an `environment_revision` proving every integration commit is present. Missing or inconsistent evidence blocks verification.
 
 ## Lean local verification driver
 
-Project-private configuration may provide a local driver independent of CI; when no driver exists, the parent Orchestrator executes the commands approved by the Lean plan or the commands bound to the Hotfix scope, then registers strictly structured evidence. Lean supports `passed|failed|deferred_to_test`, while Hotfix supports only `passed|failed`, and neither requires adding a new project script first:
+The project can provide a local driver independent of CI. Without one, execute the commands in the approved Lean plan or bound BUG and register structured evidence. Both modes support `passed`, `failed` and `deferred_to_test`. The example shows the driver interface.
 ```yaml
 workflow:
   local_verify:
@@ -119,7 +119,9 @@ The controller sends `{operation, feature, source, scratch_dir, artifacts_dir, r
 ```
 The command in the example above is illustrative only; the actual command must match the frozen matrix. The driver and direct registration use the same evidence validation, covering all required Checks; a string list, or a PASS without execution evidence, is invalid. The matrix stays a fast check before test acceptance: frontend lint, type check, targeted tests, and browser checks; backend targeted tests; and a full production build only when the change touches build configuration, dependencies, lockfiles, route generation, or publishing. A `browser: <start command> @ <page path>` row records `method: "browser"`, the exact command, and concrete `proof` instead of an exit code, and a passing result still needs one executed command.
 
-Lean also allows `deferred_to_test`: every locally executable check must pass, at least one start/smoke/E2E check constrained by local infrastructure must supply `{check,result,reason,test_action}`, and the result of all evidence may only be `passed|deferred_to_test`, with no duplicate checks. A genuine compile/unit/lint failure cannot be deferred. The same fingerprint reuses that result, and each deferred check must be closed out in the final test evidence with the exact object `{check,result:"passed",proof}`; a free-text substring does not count. Hotfixes may not be deferred. The driver must own readiness, non-conflicting ports, and process cleanup on both the success and failure paths. Local validation shortens the feedback loop but cannot replace the immutable test release and test environment acceptance.
+For either mode, `deferred_to_test` applies only when local infrastructure prevents an observation. Include `check`, `result`, `reason` and `test_action`. Run the remaining checks. Never defer a product failure, compile, lint or type check. Report a matching failure on the merge-base with comparative `baseline_failed` evidence. The driver is responsible for readiness, non-conflicting ports and cleanup on success or failure.
+
+Reuse passing evidence only for the same candidate and check contract. A deferred ID needs a fresh deployed pass with `check`, `result` and `proof`. A local-only requirement needs actual passing evidence. [Workflow](./workflow.md) describes how to record fresh, carried and waived acceptance.
 
 ### Attempt artifacts and free space
 
@@ -170,7 +172,7 @@ Repeated calls with the same successful fingerprint reuse the previous attempt. 
 - For Pi, generate restricted P2 command skills and provider-specific package agents; the ego Verifier gets only Bash/`ego-browser`, and the fallback Verifier gets only computer-use tools;
 - Keep Claude commands as the single source of truth.
 
-The Pi base installation needs no subagent package; cc-nexs runs each role as its own Pi process. At runtime, probe for ego lite first; if it is unavailable, use the fallback Verifier only when computer-use is installed and its effective configuration is set to `browser_use: true` and `headless: true`. Only when neither option is available does it fall back to manual, without blocking capabilities such as init/status/build.
+Pi needs no subagent package. Each isolated role runs as a child process. At runtime, probe for ego lite first; if it is unavailable, use the fallback Verifier only when computer-use is installed and its effective configuration is set to `browser_use: true` and `headless: true`. Only when neither option is available does it fall back to manual, without blocking capabilities such as init/status/build.
 
 ## Security Boundaries
 
@@ -183,4 +185,4 @@ The Pi base installation needs no subagent package; cc-nexs runs each role as it
 
 ## Completion and Production
 
-`COMPLETE` only proves the test environment and contract closure. Production merges, production deployments, remote branch deletion, and worktree cleanup are all follow-up operations that require explicit human authorization.
+`COMPLETE` requires proof of the approved base merge. Finalize the assigned docs last and report pending cleanup or post-release actions. Production deployment needs separate authorization.

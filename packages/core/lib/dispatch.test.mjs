@@ -33,3 +33,40 @@ test('dispatch resolves role models from the task without a request file and rec
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the bundled preset resolves roles across hosts without plugin environment variables and preserves feature pins', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cc-nexs-dispatch-bundled-'));
+  const directory = join(root, '.cc-nexs', 'task');
+  mkdirSync(directory, { recursive: true });
+  const variables = ['CC_NEXS_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT', 'CODEX_PLUGIN_ROOT', 'PLUGIN_ROOT', 'CC_NEXS_PRESETS_DIR'];
+  const saved = variables.map(name => process.env[name]);
+  variables.forEach(name => delete process.env[name]);
+  t.after(() => {
+    variables.forEach((name, i) => { if (saved[i] !== undefined) process.env[name] = saved[i]; });
+    rmSync(root, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, '.cc-nexs', 'workspace.json'), JSON.stringify({ version: 1, repositories: [{ id: 'code', path: 'code' }] }));
+  writeFileSync(join(root, '.cc-nexs', 'overlay.json'), JSON.stringify({ models: { profiles: { team: { codex: { model: 'team-model' } } } } }));
+  writeFileSync(join(root, 'cc-nexs.config.json'), JSON.stringify({ preset: 'preset-standard' }));
+  const path = join(directory, 'progress.json');
+  const dispatch = (role, runtime) => runCcNexsCommand(['dispatch', '01', '--runtime', runtime, '--progress', path, '--role', role, '--reason', 'test routing'], { cwd: root }).rows[0];
+  for (const [mode, role] of [['lean', 'lean-planner'], ['hotfix', 'hotfix-developer']]) {
+    writeProgressV2(path, createProgressV2({ featureId: '01', featureSlug: 'fixture', preset: 'preset-standard', mode }));
+    writeFileSync(join(directory, 'config.json'), JSON.stringify({ mode, risk_tier: 'medium' }));
+    for (const runtime of ['claude', 'codex', 'pi']) {
+      const row = dispatch(role, runtime);
+      assert.equal(row.feature_override, false);
+      assert.equal(row.profile, 'balanced');
+      assert.equal(row.risk_tier, 'medium');
+    }
+    writeFileSync(join(directory, 'config.json'), JSON.stringify({ mode, risk_tier: 'high', models: { roles: { [role]: 'team' } } }));
+    const pinned = dispatch(role, 'codex');
+    assert.equal(pinned.feature_override, true);
+    assert.equal(pinned.model, 'team-model');
+    assert.equal(pinned.profile, 'team');
+    assert.equal(pinned.risk_tier, 'high');
+    assert.equal(pinned.execution, 'isolated');
+  }
+  writeFileSync(join(root, 'cc-nexs.config.json'), JSON.stringify({ preset: 'private' }));
+  assert.throws(() => dispatch('hotfix-developer', 'codex'), /preset_path/);
+});

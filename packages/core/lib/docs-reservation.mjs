@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { recordPublishedFeatureReservation } from './feature-reservation.mjs';
@@ -68,8 +68,11 @@ function locallyReservedId(workspace, featureSlug) {
 }
 
 function writeReservationFiles(worktree, { featureId, featureSlug, description }) {
-  const reqDir = join(worktree, 'doc', `${featureId}.${featureSlug}`);
-  mkdirSync(reqDir, { recursive: true });
+  const doc = join(worktree, 'doc');
+  if (lstatSync(doc, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('[cc-nexs] refusing to reserve a feature through a doc symlink');
+  mkdirSync(doc, { recursive: true });
+  const reqDir = join(doc, `${featureId}.${featureSlug}`);
+  mkdirSync(reqDir);
   const marker = {
     schema_version: 1,
     feature_id: featureId,

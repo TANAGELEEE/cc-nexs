@@ -52,6 +52,12 @@ const amend = (feature, overrides = {}) => requestPlanAmendment({
   acs: ['AC-001'], paths: ['src/auth/b.ts'], reason: 'caller chain', ...overrides,
 });
 
+test('an approved Developer can request an amendment before the implementation handoff', () => {
+  const feature = createApprovedFeature('PLAN_APPROVED');
+  assert.equal(amend(feature).amendment.status, 'pending_review');
+  assert.equal(readProgressV2(feature.progressPath).state, 'PLAN_APPROVED');
+});
+
 test('a same-AC amendment extends paths without moving the Gateway A binding', () => {
   const feature = createApprovedFeature();
   const before = planApprovalBinding(feature.dir).combined_sha256;

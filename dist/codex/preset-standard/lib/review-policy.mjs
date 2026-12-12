@@ -9,6 +9,7 @@
 
 import { matchAny } from './build-selector.mjs';
 import { isSensitivePlanPath } from './plan-contract.mjs';
+import { candidatePaths } from './progress-v2.mjs';
 import { reviewCarried } from './review-carry.mjs';
 import { REVIEW_STATES } from './state-machine.mjs';
 
@@ -30,11 +31,18 @@ export function reviewRequirement(progress, review = {}) {
   if (!risk) return { required: true, reasons: ['the approved plan binds no risk_tier'] };
   if (['high', 'critical'].includes(risk)) return { required: true, reasons: [`risk_tier is ${risk}`] };
   const globs = review.required_paths || [];
-  const touched = Object.entries(progress.repositories || {}).flatMap(([repository, assignment]) => (assignment?.candidate?.paths || [])
+  const touched = Object.keys(progress.repositories || {}).flatMap((repository) => candidatePaths(progress, repository)
     .filter((path) => isSensitivePlanPath(path) || (globs.length > 0 && matchAny(path, globs)))
     .map((path) => `${repository}:${path}`));
   if (touched.length) return { required: true, reasons: [`touches sensitive paths ${touched.slice(0, 5).join(', ')}${touched.length > 5 ? ', ...' : ''}`] };
   return { required: false, reasons: [`risk_tier is ${risk} and no sensitive path changed`] };
+}
+
+// A first sensitive change can appear during repair, long after the original
+// candidate skipped Review. A delta has no meaning without a reviewed baseline.
+export function hasReviewBaseline(progress) {
+  const binding = progress.gates?.plan?.binding?.combined_sha256;
+  return Boolean(binding && progress.review_baseline?.fingerprint && progress.review_baseline.plan_binding === binding);
 }
 
 // A Review is satisfied when none is required, one passed for exactly this candidate, or

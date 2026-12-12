@@ -69,12 +69,12 @@ git diff --exit-code -- dist pi/agents pi/skills .claude-plugin/marketplace.json
 1. core 的 commands/run.md 被 Claude Code 加载（实际从 dist 加载）
    │
    ▼
-2. 解析需求目录 doc/01.<slug>/，读取 progress.md.current_state
+2. cc-nexs next 定位任务，读取 progress.json 的状态和证据
    │
    ▼
 3. 调 core/lib/config-loader.mjs：
    - 加载项目根的 cc-nexs.config.yml
-   - 加载 preset.yml（位置由项目 config 指定，或环境变量）
+   - 加载 preset.yml（显式配置优先，缺省使用随包版本）
    │
    ▼
 4. 调 core/lib/state-machine.mjs::nextStep(...)
@@ -86,16 +86,15 @@ git diff --exit-code -- dist pi/agents pi/skills .claude-plugin/marketplace.json
    - preset-standard 的 /cc-nexs:plan / execute / lean-review / lean-verify / hotfix
    │
    ▼
-6. 阶段命令通过 reviewer-adapter.mjs 选择工具：
-   - tool=claude-subagent → 用 Task 工具调子代理；Claude Code 的 Lean 与 Hotfix 角色均走此路径
-   - tool=codex → 用 Bash 工具调 codex CLI
-   - tool=gemini / openai-cli / custom → 类似
+6. cc-nexs dispatch 解析角色、风险、模型和执行方式
+   - adaptive 允许在相同权限和模型设置下由当前会话承担常规规划或已批准的实现
+   - isolated 使用独立角色。审查、裁决与环境验收保持独立
    │
    ▼
-7. 阶段完成 → 解析输出文件结论行 → progress-io.mjs 写新状态
+7. 控制器登记结果，--advance 或 next 根据已有证据推进状态
    │
    ▼
-8. 立即回到 step 4 自循环（除非 stop=true 或 next=COMPLETE）
+8. 按返回的 action 继续，到审批、阻塞或完成时停止
 ```
 ## Key Modules
 

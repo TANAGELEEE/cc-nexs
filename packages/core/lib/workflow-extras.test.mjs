@@ -62,6 +62,8 @@ test('task stats separate active time, conflicts, deploy waits and human approva
   const stats = computeTaskStats(progress);
   assert.equal(stats.elapsed_minutes, 600);
   assert.equal(stats.active_minutes, 67);
+  assert.equal(stats.automatic_transitions, 0);
+  assert.equal(stats.latest_coverage, null);
   assert.deepEqual(stats.human_approvals, { plan: 1, release: 1 });
   assert.equal(stats.test_conflict_attempts, 1);
   assert.equal(stats.conflict_minutes, 30);

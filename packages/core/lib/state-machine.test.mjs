@@ -3,9 +3,39 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextStep } from './state-machine.mjs';
+import { isAllowedTransition, nextStep } from './state-machine.mjs';
 
 const leanRoles = ['lean-planner', 'lean-plan-reviewer', 'lean-developer', 'lean-reviewer', 'lean-verifier'];
+
+test('resume records outstanding results in place and rejects unsupported modes even mid-action', () => {
+  for (const [mode, state, action] of [
+    ['lean', 'PARSE_PLAN_REVIEW', 'record_plan_review'],
+    ['lean', 'PARSE_TEST_VERIFY', 'record_test_verification'],
+    ['hotfix', 'PARSE_HOTFIX_TEST', 'record_test_verification'],
+    ['lean', 'PARSE_CONSOLIDATED_REVIEW', 'record_review'],
+    ['hotfix', 'PARSE_HOTFIX_REVIEW', 'record_review'],
+  ]) {
+    const step = nextStep({ mode, state, enabledRoles: leanRoles });
+    assert.equal(step.action, action);
+    assert.equal(step.next, state);
+    assert.equal(step.role, null);
+  }
+  assert.throws(() => nextStep({ mode: 'full', state: 'CONSOLIDATED_REVIEW' }), /unsupported mode/);
+});
+
+test('manual advances cannot substitute for a required Review, verification, release consent or merge proof', () => {
+  for (const mode of ['lean', 'hotfix']) {
+    const prefix = mode === 'lean' ? '' : 'HOTFIX_';
+    for (const [from, to] of [
+      ['LOCAL_VERIFYING', 'CANDIDATE_READY'], ['TEST_RELEASE', 'TEST_VERIFIED'],
+      ['TEST_VERIFIED', 'RELEASE_PENDING_HUMAN'], ['RELEASE_PENDING_HUMAN', 'BASE_MERGING'], ['BASE_MERGING', 'COMPLETE'],
+    ]) {
+      const move = { mode, from: prefix + from, to: to === 'COMPLETE' ? to : prefix + to };
+      assert.equal(isAllowedTransition({ ...move, next: move.from }), false);
+      assert.equal(isAllowedTransition({ ...move, next: move.to }), true);
+    }
+  }
+});
 
 test('lean mode: plan is the first role call, then an independent plan review, then the plan gate', () => {
   const planning = nextStep({ state: 'INIT', enabledRoles: leanRoles, mode: 'lean' });
@@ -14,7 +44,7 @@ test('lean mode: plan is the first role call, then an independent plan review, t
     next: 'PLAN_REVIEWING', role: 'lean-plan-reviewer', action: 'review_plan',
   });
   assert.deepEqual(nextStep({ state: 'PLAN_REVIEWING', enabledRoles: leanRoles, mode: 'lean' }), {
-    next: 'PARSE_PLAN_REVIEW', role: null, action: 'parse_plan_review_conclusion',
+    next: 'PLAN_REVIEWING', role: null, action: 'record_plan_review',
   });
   assert.deepEqual(nextStep({ state: 'PLAN_REVIEW_BLOCKED', enabledRoles: leanRoles, mode: 'lean' }), {
     next: 'PLANNING', role: 'lean-planner', action: 'revise_plan',

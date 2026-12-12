@@ -10,6 +10,8 @@ import { resolveFeatureProgress } from './approval-command.mjs';
 import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
 import { modelGateway } from './model-gateway.mjs';
 import { readProgressV2 } from './progress-v2.mjs';
+import { releaseScope } from './release-scope.mjs';
+import { roleExecution } from './role-execution.mjs';
 import { detectRuntime } from './runtime-resolver.mjs';
 
 function gatewayBase({ cwd, featureId, progressPath, runtime, context }) {
@@ -23,10 +25,17 @@ export function dispatchRoles({ cwd = process.cwd(), featureId, progressPath = n
   if (!reason?.trim()) throw new Error('[cc-nexs] dispatch requires --reason describing the task');
   const { progressFile, root, base } = gatewayBase({ cwd, featureId, progressPath, runtime, context });
   const config = loadCandidateConfig(root);
+  if (!config.preset?.roles?.definitions) {
+    throw new Error('[cc-nexs] no role definitions loaded; set CC_NEXS_PLUGIN_ROOT or configure preset_path');
+  }
   const progress = readProgressV2(progressFile);
   const directory = dirname(progressFile);
   const featureConfig = existsSync(join(directory, 'config.json')) ? JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8')) : {};
   const planText = progress.mode === 'lean' && existsSync(join(directory, 'plan.md')) ? readFileSync(join(directory, 'plan.md'), 'utf8') : '';
+  if ((progress.mode === 'lean' && progress.state === 'PLAN_APPROVED' && roles.includes('lean-developer'))
+    || (progress.mode === 'hotfix' && progress.state === 'HOTFIX_IMPLEMENTING' && roles.includes('hotfix-developer'))) {
+    releaseScope(progress, progressFile);
+  }
   const prepared = modelGateway('prepare', {
     ...base,
     preset: config.preset,
@@ -39,6 +48,10 @@ export function dispatchRoles({ cwd = process.cwd(), featureId, progressPath = n
     rows: started.batch.rows.map((row) => ({
       role: row.role, model: row.selection.model, effort: row.selection.effort,
       fallback_models: row.selection.fallback_models || [], source: row.source,
+      profile: row.selection.model_profile,
+      risk_tier: row.selection.model_routing.risk_tier,
+      feature_override: row.selection.model_routing.feature_override,
+      execution: roles.length > 1 ? 'isolated' : roleExecution({ selection: row.selection, role: row.role, difficulty, config, featureConfig, progress }),
     })),
   };
 }

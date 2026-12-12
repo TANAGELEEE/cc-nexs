@@ -1,3 +1,6 @@
+import { planCheckRows } from './plan-contract.mjs';
+import { assertCheckEvidence, checkDetail } from './verification-evidence.mjs';
+
 // Sharded test-environment verification.
 //
 // When the acceptance matrix splits into independent groups, the Orchestrator may run
@@ -10,7 +13,7 @@ const CONCLUSION = { passed: '测试结论: 通过', blocked: '测试结论: 阻
 const SECTION = /^##\s+(?:Test 环境验收|Test 環境驗收|Test Environment Acceptance)\s*$/m;
 
 export function acceptanceCheckIds(approvalScope) {
-  return [...new Set([...String(approvalScope || '').matchAll(/^\|\s*(TV-\d+)\s*\|/gm)].map((match) => match[1]))];
+  return [...new Set(planCheckRows(String(approvalScope || ''), 'TV').map((row) => row.check))];
 }
 
 export function mergeShardResults(shards, { requiredChecks = [] } = {}) {
@@ -24,8 +27,19 @@ export function mergeShardResults(shards, { requiredChecks = [] } = {}) {
     if (!RESULTS.has(shard.result)) throw new Error(`[cc-nexs] shard ${shard.shard} result must be passed, blocked, or manual_required`);
     if (!Array.isArray(shard.checks) || shard.checks.length === 0) throw new Error(`[cc-nexs] shard ${shard.shard} must list its assigned checks`);
     if (!Array.isArray(shard.evidence) || shard.evidence.length === 0) throw new Error(`[cc-nexs] shard ${shard.shard} has no evidence`);
-    for (const check of shard.checks) assigned.add(check);
-    const reported = new Set(shard.evidence.map((item) => item?.check));
+    for (const check of shard.checks) {
+      if (assigned.has(check)) throw new Error(`[cc-nexs] check assigned to multiple shards: ${check}`);
+      assigned.add(check);
+    }
+    const reported = new Set();
+    for (const item of shard.evidence) {
+      if (!shard.checks.includes(item?.check)) throw new Error(`[cc-nexs] shard ${shard.shard} reported an unassigned check: ${item?.check}`);
+      if (reported.has(item.check)) throw new Error(`[cc-nexs] duplicate result from ${shard.shard} for ${item.check}`);
+      reported.add(item.check);
+      if (item?.type === 'human_input_required' && shard.result === 'manual_required') continue;
+      assertCheckEvidence(item);
+      if (shard.result === 'passed' && ['failed', 'not_run'].includes(item.result)) throw new Error(`[cc-nexs] shard ${shard.shard} cannot pass with ${item.result} evidence`);
+    }
     const unreported = shard.checks.filter((check) => !reported.has(check));
     if (unreported.length > 0) throw new Error(`[cc-nexs] shard ${shard.shard} has no evidence for ${unreported.join(', ')}`);
   }
@@ -49,7 +63,7 @@ export function renderShardedVerification({ attemptId, environmentRevision = {},
     '',
     '| Shard | Check | Result | Proof |',
     '|---|---|---|---|',
-    ...evidence.map((item) => `| ${cell(item.shard)} | ${cell(item.check || item.type)} | ${cell(item.result)} | ${cell(item.proof || item.reason)} |`),
+    ...evidence.map((item) => `| ${cell(item.shard)} | ${cell(item.check || item.type)} | ${cell(item.result)} | ${cell(checkDetail(item))} |`),
     '',
     CONCLUSION[status] || '- Result: manual_required (see the human-input blockers above)',
     '',

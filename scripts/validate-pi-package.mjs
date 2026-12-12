@@ -69,7 +69,7 @@ const extensionPath = join(root, 'pi/extensions/cc-nexs.ts');
 if (!existsSync(extensionPath)) fail('Pi extension is missing');
 else {
   const extension = readFileSync(extensionPath, 'utf8');
-  for (const marker of ['CC_NEXS_RUNTIME = "pi"', 'PI_CHILD_ROLE_ENV', 'runPiWave', 'pi.registerCommand', 'isGitMutation', 'isProgressMutation', 'roleBoundaryViolation']) {
+  for (const marker of ['CC_NEXS_RUNTIME = "pi"', 'CC_NEXS_PLUGIN_ROOT = resolve(PACKAGE_ROOT, "dist/preset-standard")', 'PI_CHILD_ROLE_ENV', 'runPiWave', 'pi.registerCommand', 'isGitMutation', 'isProgressMutation', 'roleBoundaryViolation']) {
     if (!extension.includes(marker)) fail(`Pi extension: missing ${marker}`);
   }
   for (const marker of ['runCcNexsCommand', 'splitCommandArguments']) {
@@ -91,71 +91,42 @@ for (const command of expectedCommands) {
   const skillPath = join(skillsRoot, name, 'SKILL.md');
   if (!existsSync(skillPath)) continue;
   const skill = readFileSync(skillPath, 'utf8');
-    const skillFrontmatter = extractFrontmatter(skill);
-    if (!/^disable-model-invocation:\s*true\s*$/m.test(skillFrontmatter)) {
-      fail(`${name}: explicit-only Pi skill must set disable-model-invocation: true`);
-    }
-    if (!isJsonString(skillFrontmatter.match(/^description:\s*(.+)$/m)?.[1]?.trim() ?? '')) {
-      fail(`${name}: frontmatter description must be a double-quoted string so Pi's YAML parser accepts ': '`);
-    }
-    const contractMarkers = [
-      'preset-standard',
-      'cc_nexs_dispatch',
-      'pi --mode json -p --no-session',
-      'returns only after every child exits',
-      'failed/unavailable tasks',
-      'never rerun successful siblings',
-      'same model with higher thinking',
-      'explicit feature role profile remains final',
-      'ship no provider-specific model IDs',
-    ];
-    if (!['hotfix', 'revise-hotfix'].includes(command)) {
-      contractMarkers.push('lean (default)', 'standalone hotfix', 'automatic risk routing', 'Lean high/critical', 'Hotfix P0/P1');
-    } else {
-      contractMarkers.push('P0/P1 automatically routes Reviewer to escalated');
-    }
-    for (const marker of contractMarkers) {
-      if (!skill.includes(marker)) fail(`${name}: missing P2 contract marker ${marker}`);
-    }
-    if (/\bworktree\s*:\s*true\b/.test(skill)) fail(`${name}: Pi fanout must never create child worktrees`);
-    if (['cc-nexs-approve-plan', 'cc-nexs-approve-release'].includes(name)
-      && !skill.includes('../../../packages/core/lib/cc-nexs-cli.mjs')) {
-      fail(`${name}: approval skill must invoke the deterministic control CLI`);
-    }
+  const skillFrontmatter = extractFrontmatter(skill);
+  if (!/^disable-model-invocation:\s*true\s*$/m.test(skillFrontmatter)) {
+    fail(`${name}: explicit-only Pi skill must set disable-model-invocation: true`);
+  }
+  if (!isJsonString(skillFrontmatter.match(/^description:\s*(.+)$/m)?.[1]?.trim() ?? '')) {
+    fail(`${name}: frontmatter description must be a double-quoted string`);
+  }
+  const path = `../../../dist/preset-standard/commands/${command}.md`;
+  const contractMarkers = [path, '../../../packages/core/lib/cc-nexs-cli.mjs', 'CC_NEXS_RUNTIME=pi'];
+  const source = readFileSync(join(skillsRoot, name, path), 'utf8');
+  if (source.includes('rules/model-discovery.md')) {
+    contractMarkers.push('cc_nexs_dispatch', 'dispatch-result', 'execution=adaptive',
+      'pi --mode json -p --no-session', 'returns only after every child exits',
+      'Never rerun successful siblings', 'Respect feature overrides');
+  } else if (skill.includes('cc_nexs_dispatch')) {
+    fail(`${name}: standalone control must not require role dispatch`);
+  }
+  for (const marker of contractMarkers) {
+    if (!skill.includes(marker)) fail(`${name}: missing runtime contract marker ${marker}`);
+  }
+  if (/\bworktree\s*:\s*true\b/.test(skill)) fail(`${name}: Pi fanout must never create child worktrees`);
+  if (/Hotfix accepts passed\/failed only|--manual-required --evidence\s/.test(skill)) fail(`${name}: obsolete verification contract`);
 }
 for (const unexpected of skillNames.filter((name) => !expectedCommands.includes(name.replace(/^cc-nexs-/, '')))) {
   fail(`Pi P2 exposes unsupported command skill: ${unexpected}`);
 }
 
-for (const command of ['hotfix', 'revise-hotfix']) {
-  const hotfixSkillPath = join(skillsRoot, `cc-nexs-${command}`, 'SKILL.md');
-  if (!existsSync(hotfixSkillPath)) continue;
-  const hotfixSkill = readFileSync(hotfixSkillPath, 'utf8');
-  for (const marker of [
-    'Pi Hotfix Dispatch Contract',
-    'cc-nexs.hotfix-developer',
-    'cc-nexs.hotfix-reviewer',
-    'cc-nexs.hotfix-verifier',
-    'existing delta Review limit',
-    'init-hotfix',
-    'revise-hotfix',
-    '--authorization-evidence',
-    '--promote-lean',
-    'hotfix/<key>',
-    'progress.hotfix_document',
-    '.cc-nexs/hotfixes/<key>/',
-    'never reserve a shared feature number or publish placeholders',
-    'P2/P3 go from local verification straight to test',
-    'CC_NEXS_PROGRESS_FILE',
-    'BUG_FILE',
-    'approve-release --test-exception',
-    'does not authorize production deployment',
-    'Never merge test into base',
-  ]) {
-    if (!hotfixSkill.includes(marker)) fail(`cc-nexs-${command}: missing ${marker}`);
+for (const command of ['run', 'hotfix']) {
+  const skill = readFileSync(join(skillsRoot, 'cc-nexs-' + command, 'SKILL.md'), 'utf8');
+  for (const marker of ['CC_NEXS_PROGRESS_FILE', 'BUG_FILE', 'progress.hotfix_document', 'hotfix.md']) {
+    if (!skill.includes(marker)) fail(command + ': missing assigned BUG path marker ' + marker);
   }
-  if (hotfixSkill.includes('request is hotfix/compound')) fail(`cc-nexs-${command}: still rejects the hotfix flow`);
-  if (hotfixSkill.includes('P3 Review skipping')) fail(`cc-nexs-${command}: obsolete P3 Review exemption`);
+}
+const revision = readFileSync(join(skillsRoot, 'cc-nexs-revise-hotfix', 'SKILL.md'), 'utf8');
+for (const marker of ['revise-hotfix <id>', '--authorization-evidence', '--promote-lean']) {
+  if (!revision.includes(marker)) fail('revise-hotfix: missing ' + marker);
 }
 
 const agentsRoot = join(root, 'pi/agents');
@@ -227,11 +198,11 @@ for (const command of ['release-base', 'render-plan', 'migrate-feature-config'])
   if (!skill.includes('Deterministic Lean Control')) fail(`cc-nexs-${command}: missing deterministic Lean control`);
 }
 const localVerifySkill = readFileSync(join(skillsRoot, 'cc-nexs-verify-local', 'SKILL.md'), 'utf8');
-for (const marker of ['Deterministic Lean/Hotfix Control', 'verify-local <feature-id>', '../../../packages/core/lib/cc-nexs-cli.mjs', 'Lean plan-approved or Hotfix scope-bound commands', 'exact command/exit_code/proof evidence covering the frozen matrix', 'Hotfix accepts passed/failed only and never defers checks']) {
+for (const marker of ['Deterministic Lean/Hotfix Control', 'verify-local <feature-id>', '../../../packages/core/lib/cc-nexs-cli.mjs', '--preflight', '--evidence-json', '--deferred-to-test', '--advance']) {
   if (!localVerifySkill.includes(marker)) fail(`cc-nexs-verify-local: missing local verification contract ${marker}`);
 }
 const hotfixRunRule = readFileSync(join(root, 'packages/core/rules/run-hotfix.md'), 'utf8');
-for (const marker of ['single delta Review limit', 'revise-hotfix', 'invalidates current evidence and approval', 'retains history']) {
+for (const marker of ['one delta Review', 'revise-hotfix', 'invalidates current evidence and approval', 'key, branch and history']) {
   if (!hotfixRunRule.includes(marker)) fail(`run-hotfix.md: missing bound-scope recovery contract ${marker}`);
 }
 

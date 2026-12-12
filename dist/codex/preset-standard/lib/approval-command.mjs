@@ -78,7 +78,7 @@ export function approveFeatureGate({
     binding.delivery_contract_version = 2;
     assertRequirementTraceability(dirname(progressFile));
     if (before.plan_review?.plan_sha256 !== binding.combined_sha256) {
-      throw new Error('[cc-nexs] Gateway A requires an independent plan review of the current plan; run /cc-nexs:plan <id> to review it');
+      throw new Error('[cc-nexs] Gateway A requires a recorded disposition for the current plan; run /cc-nexs:plan <id> to review it or record an eligible skip');
     }
     binding.plan_review = { status: before.plan_review.status, rounds: before.plan_review.rounds, blocking_findings: before.plan_review.blocking_findings };
     if (auto) binding.auto_plan = assertAutoPlanEligible({ binding, progress: before, progressFile, approver });

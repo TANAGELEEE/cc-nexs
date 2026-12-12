@@ -28,7 +28,3 @@ For Lean, the docs repository uses two phases. Phase one is the constrained rese
 New Hotfix docs have no reservation phase. Their single final docs candidate contains only the assigned BUG document; machine state remains under `.cc-nexs/hotfixes/<key>/`. Legacy tasks keep their existing archive layout. In-place Lean promotion uses the original branch and the BUG-adjacent `<BUGstem>.lean/` directory without allocating a number.
 
 Remote branch deletion is never inferred from `COMPLETE` alone. It is inferred from the user's explicit authorization to merge/push the feature into the configured base. After that merge succeeds, finalize performs complete local and remote cleanup unless the user explicitly asks to retain the remote branch.
-
-## Model dispatch preview
-
-Before any role dispatch, follow `<plugin-root>/rules/model-discovery.md` and resolve models with `cc-nexs dispatch <id> --role <role> --reason "<task>"`: show its preview when it prints one, start immediately without waiting for a reply, and record the actual result with `dispatch-result`. Apply real user corrections before start or to the next batch; never restart a running role merely to change models. This applies to the current runtime, including Claude-native single-step commands. Commands that do not dispatch roles need no model discovery.

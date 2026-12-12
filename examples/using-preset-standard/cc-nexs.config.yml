@@ -6,13 +6,21 @@ preset_path: "../../packages/preset-standard"  # 演示用相对路径
 
 workflow:
   default_mode: lean
-  # Lean 必须配置一个项目自己的本地 build/start/smoke driver：
+  delegation: adaptive  # 需要所有角色独立执行时改用 isolated
+  # 可选本地 driver。未配置时执行计划中绑定的命令，逐项登记结构化证据。
   # local_verify:
   #   driver:
   #     command: node
   #     args: [.cc-nexs/local-verify.mjs]
   #     timeout_seconds: 1200
   #   reuse_passed: true
+
+# 默认由一位独立 Verifier 验收。若配置多人，可按风险分配不同场景。
+# verify:
+#   strategy: complementary  # full 表示每人独立完成全部必要检查
+#   panel:
+#     - id: client
+#     - id: recovery
 
 # 可选：覆盖 preset 的默认阈值
 thresholds:

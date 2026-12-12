@@ -2,15 +2,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { resolveFeatureProgress } from './approval-command.mjs';
-import { findWorkspaceRoot } from './candidate-context.mjs';
-import { loadConfig } from './config-loader.mjs';
-import { configuredPluginRoot } from './config-root.mjs';
-import { transitionState } from './progress-io.mjs';
-import { appendProgressEvent, readProgressV2 } from './progress-v2.mjs';
+import { findWorkspaceRoot, loadCandidateConfig, resolveCandidateContext } from './candidate-context.mjs';
+import { planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
+import { transitionMarkdown, transitionState } from './progress-io.mjs';
+import { appendProgressEvent, candidateFingerprint, readProgressV2 } from './progress-v2.mjs';
 import { isAllowedTransition, nextStep } from './state-machine.mjs';
-import { reviewRequirement } from './review-policy.mjs';
+import { hasReviewBaseline, reviewRequirement, reviewSatisfied } from './review-policy.mjs';
 import { reviewCarried } from './review-carry.mjs';
-import { baseSyncCarryReady } from './base-sync-carry.mjs';
+import { baseSyncCarryReady, provenBaseSyncCarry } from './base-sync-carry.mjs';
+import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
+import { releaseScope } from './release-scope.mjs';
 import { resolveTestReleasePolicy } from './test-release.mjs';
 import { taskFilesDir } from './verify-artifacts.mjs';
 
@@ -20,8 +21,7 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
   let projectRoot = cwd;
   try { projectRoot = findWorkspaceRoot(cwd, progressFile); } catch {}
-  const pluginRoot = configuredPluginRoot();
-  const config = loadConfig({ projectRoot, ...(pluginRoot && { presetRoot: pluginRoot }) });
+  const config = loadCandidateConfig(projectRoot);
   const progress = readProgressV2(progressFile);
   const featureConfig = readFeatureConfig(progressFile);
   const mode = progress.mode;
@@ -32,12 +32,11 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
     configured: config.mergedWorkflow?.test_release?.policy,
     configuredOverride: config.project?.workflow?.test_release?.policy ?? config.overlay?.workflow?.test_release?.policy,
   });
-  const latestLocalAttempt = progress.local_verification?.attempts?.findLast((item) => (
-    item.fingerprint === progress.local_verification?.candidate_fingerprint
-  ));
-  const exactRecordedReview = ['passed', 'blocked'].includes(progress.review?.status)
-    && progress.review?.candidate_fingerprint === progress.local_verification?.candidate_fingerprint
-    && latestLocalAttempt?.fingerprint === progress.review?.candidate_fingerprint;
+  const latestLocalAttempt = progress.local_verification?.attempts?.at(-1);
+  const fingerprint = progress.local_verification?.candidate_fingerprint;
+  const exactLocal = Boolean(fingerprint && latestLocalAttempt?.fingerprint === fingerprint);
+  const exactRecordedReview = exactLocal && ['passed', 'blocked'].includes(progress.review?.status)
+    && progress.review?.candidate_fingerprint === fingerprint;
   const testAttempts = progress.delivery?.test?.attempts || [];
   const reviewNeed = reviewRequirement(progress, config.mergedReview);
   const workflow = {
@@ -46,15 +45,19 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
     release_approved: progress.gates?.release?.approved === true,
     hotfix: progress.hotfix ? {
       ...progress.hotfix,
+      review_required: reviewNeed.required,
       delta_attempts: progress.review?.closure_attempts || 0,
     } : null,
     local_verification: {
       status: progress.local_verification?.status || 'idle',
       context: progress.local_verification?.context || null,
+      exact: exactLocal && latestLocalAttempt.status === progress.local_verification.status,
     },
     review: {
       status: progress.review?.status || 'idle',
       exact: exactRecordedReview,
+      has_baseline: hasReviewBaseline(progress),
+      round: exactRecordedReview ? progress.review_baseline?.round : null,
       closure_attempts: progress.review?.closure_attempts || 0,
       gateway_b_delta_attempts: progress.review?.gateway_b_delta_attempts || 0,
       required: reviewNeed.required,
@@ -64,7 +67,7 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
     test_release: {
       policy: noAutoTestRelease ? 'manual' : persistedPolicy,
       status: progress.delivery?.test?.status || 'idle',
-      exact: testAttempts.at(-1)?.fingerprint === progress.local_verification?.candidate_fingerprint,
+      exact: Boolean(fingerprint && testAttempts.at(-1)?.fingerprint === fingerprint && !testAttempts.at(-1)?.invalidated_at),
       attempt: testAttempts.filter((item) => item.deployment && item.environment_revision).length,
       prerequisites_met: true,
     },
@@ -77,6 +80,17 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
       ? { mode: 'before-final-test', status: progress.events.some((event) => event.type === 'derived.bound') ? 'bound' : 'pending' }
       : null,
   };
+  if (mode === 'lean' && progress.state === 'PLANNING') {
+    const directory = dirname(progressFile);
+    if (existsSync(join(directory, 'plan.md')) && existsSync(join(directory, 'requirements.md'))) {
+      try {
+        const binding = planApprovalBinding(directory, { requireRiskTier: true, requireDeliveryLane: true });
+        workflow.plan_review = planReviewPolicy(binding, progress.plan_review);
+      } catch (error) {
+        workflow.plan_issue = error.message;
+      }
+    }
+  }
   const modeConfig = config.preset?.modes?.[mode];
   return {
     progressFile,
@@ -105,11 +119,129 @@ export function unrecognizedEvents(progress) {
 export function featureStatus(options = {}) {
   const snapshot = buildWorkflowSnapshot(options);
   const progress = readProgressV2(snapshot.progressFile);
-  const milestones = deliveryMilestones(progress);
+  if (progress.revision !== snapshot.revision) throw new Error('[cc-nexs] stale progress snapshot; reload status');
+  const milestones = deliveryMilestones(progress, snapshot.input.workflow.review);
   let taskFiles = null;
   try { taskFiles = taskFilesDir(findWorkspaceRoot(options.cwd || process.cwd(), snapshot.progressFile), snapshot.feature.id); } catch {}
   const postRelease = pendingPostRelease(snapshot.progressFile);
-  return { kind: 'feature-status', ...snapshot, milestones, taskFiles, postRelease, unrecognizedEvents: unrecognizedEvents(progress), next: nextStep(snapshot.input) };
+  const next = nextStep(snapshot.input);
+  const latest = progress.delivery?.test?.attempts?.at(-1);
+  const attempt = latest && !latest.invalidated_at && (snapshot.input.workflow.test_release.exact || baseSyncCarryReady(progress))
+    ? { id: latest.id, environment: latest.environment || 'test', status: latest.status, coverage: latest.verification?.coverage } : null;
+  return { kind: 'feature-status', ...snapshot, milestones, attempt, taskFiles, postRelease, unrecognizedEvents: unrecognizedEvents(progress), next, hint: actionHint(progress, next) };
+}
+
+function actionHint(progress, { action, round, circuitBreaker, issue, policy }) {
+  const id = progress.feature.id;
+  const test = `release-test ${id}${progress.mode === 'hotfix' ? ' --hotfix' : ''}`;
+  if (circuitBreaker) return `Resolve the ${circuitBreaker} circuit breaker before resuming.`;
+  switch (action) {
+    case 'correct_plan': return issue;
+    case 'execute_plan': return `Implement the approved plan, then advance ${id} --from PLAN_APPROVED --to IMPLEMENTING and verify locally.`;
+    case 'implement_hotfix': return `Repair the bound BUG, commit the candidate and run verify-local ${id} --advance.`;
+    case 'draft_plan': return `Use environment ${id} for assigned repositories, test targets and guides before planning.`;
+    case 'bind_hotfix_scope': return `Fill the assigned BUG scope and checks, then run start-hotfix ${id}.`;
+    case 'record_plan_review': return `Bind the plan with record-plan-review ${id} (${policy ? '--skipped --reason for an eligible skip, or ' : ''}--passed or --blocked for an independent result).`;
+    case 'verify_local': return `verify-local ${id} --advance (without a driver use --preflight, then record the bound command results)`;
+    case 'record_review': case 'review_candidate': case 'review_hotfix': case 'review_tested_candidate':
+    case 'review_delta': case 'review_hotfix_delta': case 'review_gateway_b_delta': {
+      const flag = round === 'gateway-b-delta' || action === 'review_gateway_b_delta' ? ' --gateway-b-delta'
+        : round === 'closure' || action.endsWith('_delta') ? ' --closure' : '';
+      return `Bind the independent review for this candidate with record-review ${id} --document-findings${flag} --advance`;
+    }
+    case 'release_test': case 'release_test_hotfix': return test;
+    case 'poll_test_release': return `${test} --resume --wait`;
+    case 'configure_test_release': return 'Check the test target and release.test.driver before retrying the same task.';
+    case 'verify_test': case 'verify_test_regression': case 'verify_hotfix_test': case 'verify_hotfix_regression':
+    case 'record_test_verification': return `Check the deployed revision with verify-guides ${id} and bind the results with record-test-verification ${id} --advance`;
+    case 'await_plan_approval': return `Await Gateway A authorization for the current plan before approve-plan ${id}.`;
+    case 'await_deploy_approval': return 'Automatic test deployment is disabled for this run. Follow the authorized delivery policy.';
+    case 'await_release_approval': return `Run base-preflight ${id} before requesting Gateway B. Only approve the tested candidate with explicit authorization.`;
+    case 'release_base': return `release-base ${id}`;
+    case 'await_human': {
+      const blockers = progress.delivery?.test?.attempts?.at(-1)?.verification?.evidence;
+      const blocker = blockers?.find(item => item?.type === 'human_input_required');
+      if (blocker && progress.state.endsWith('DEPLOYED_NEEDS_MANUAL_VERIFY')) return `${blocker.required_input} — ${blocker.resume_action}`;
+      return 'Resolve the recorded blocker before resuming this task.';
+    }
+    case 'continue': case 'continue_to_test': case 'complete': return `next ${id}`;
+    default: return null;
+  }
+}
+
+// Apply only transitions whose evidence is already recorded. This never runs a
+// role, approves a gate, starts CI or merges a branch. Each event is resumable.
+export function advanceReadySteps(options = {}) {
+  const advanced = [];
+  let status = featureStatus(options);
+  let context;
+  while (true) {
+    const { input, next, revision, progressFile } = status;
+    const from = input.state;
+    const to = next.next;
+    if (from === to || next.role || next.circuitBreaker ||
+      !['continue', 'continue_to_test', 'await_release_approval', 'release_base', 'complete'].includes(next.action)) break;
+    if (advanced.includes(to)) throw new Error(`[cc-nexs] automatic transition cycle at ${to}`);
+    if (from === 'PLAN_PENDING_HUMAN') {
+      releaseScope(readProgressV2(progressFile), progressFile);
+    } else {
+      context ||= resolveCandidateContext({ ...options, progressPath: progressFile });
+      if (context.progress.revision !== revision) throw new Error('[cc-nexs] task changed while advancing; resume with next');
+      assertTransitionEvidence(context, status);
+    }
+    const markdown = join(dirname(progressFile), 'progress.md');
+    if (!existsSync(markdown)) throw new Error(`[cc-nexs] progress.md not found beside ${progressFile}`);
+    const reason = `recorded evidence: ${next.action}`;
+    const saved = appendProgressEvent(progressFile, {
+      type: 'state.transition', from, to, reason, expectedRevision: revision, data: { automatic: true, action: next.action },
+    });
+    if (context) context.progress = saved;
+    transitionMarkdown(markdown, { from, to, reason });
+    advanced.push(to);
+    status = featureStatus({ ...options, progressPath: progressFile });
+    if (next.stop) break;
+  }
+  return { ...status, advanced };
+}
+
+function assertTransitionEvidence(context, { input, next }) {
+  const { progress, progressFile, source } = context;
+  const fingerprint = candidateFingerprint(source);
+  const local = progress.local_verification;
+  const expectedChecks = extractLocalVerificationChecks(releaseScope(progress, progressFile));
+  if (local?.candidate_fingerprint !== fingerprint) {
+    throw new Error('[cc-nexs] local verification does not match current candidate refs; verify the current candidate');
+  }
+  if (local.status === 'failed' && input.workflow.local_verification.exact && /(?:_FAILED|HOTFIX_IMPLEMENTED)$/.test(next.next)) return;
+  assertRecordedLocalVerification(progress, { source, fingerprint, expectedChecks });
+  const carry = input.workflow.base_sync.carried && provenBaseSyncCarry(context, { expectedChecks });
+  const tested = carry ? carry.from_fingerprint : fingerprint;
+  const reviewed = carry ? { ...progress, review: carry.review } : progress;
+  if (next.next.endsWith('CANDIDATE_READY') || next.next.endsWith('TEST_RELEASE')
+    || ['await_release_approval', 'release_base', 'complete'].includes(next.action)) {
+    if (!reviewSatisfied(reviewed, tested, input.workflow.review)) {
+      throw new Error('[cc-nexs] record a passing Review for this candidate before proceeding');
+    }
+  }
+  const gate = progress.gates?.release?.approved ? progress.gates.release : carry?.release_gate;
+  if (['release_base', 'complete'].includes(next.action) &&
+      (!gate?.approved || ![tested, fingerprint].includes(gate.binding?.candidate_fingerprint))) {
+    throw new Error('[cc-nexs] release approval is missing or belongs to another candidate');
+  }
+  if (next.next.endsWith('TEST_VERIFIED') || next.action === 'await_release_approval'
+    || (next.action === 'release_base' && !gate.binding.test_exception)) {
+    const attempt = progress.delivery.test.attempts.at(-1);
+    if (attempt?.fingerprint !== tested || attempt.invalidated_at || attempt.status !== 'verified'
+      || attempt.verification?.result !== 'passed' || !attempt.environment_revision || !attempt.deployment) {
+      throw new Error('[cc-nexs] record test verification for the deployed candidate before Gateway B');
+    }
+  }
+  if (next.action === 'complete') {
+    const attempt = progress.delivery.base.attempts.at(-1);
+    if (attempt?.fingerprint !== fingerprint || attempt.status !== 'succeeded') {
+      throw new Error('[cc-nexs] completion requires a successful base release for this candidate');
+    }
+  }
 }
 
 // Steps the plan lists for after the base merge (production deploy, data
@@ -134,7 +266,7 @@ export function pendingPostRelease(progressFile) {
 }
 
 /** Distance to delivery for the current candidate; attempts of an older candidate do not count. */
-export function deliveryMilestones(progress) {
+export function deliveryMilestones(progress, requirement = reviewRequirement(progress)) {
   const local = progress.local_verification || {};
   const fingerprint = local.candidate_fingerprint || null;
   const latest = progress.delivery?.test?.attempts?.at(-1);
@@ -143,6 +275,11 @@ export function deliveryMilestones(progress) {
   const failedAttempt = attempt?.status === 'failed' || attempt?.status === 'merge_conflict';
   const row = (id, done, blocked, detail = '') => ({ id, status: done ? 'done' : blocked ? 'blocked' : 'pending', ...(detail && !done && { detail }) });
   const review = progress.review || {};
+  const reviewed = Boolean(fingerprint && review.candidate_fingerprint === fingerprint);
+  const carried = reviewCarried(progress, fingerprint) || (baseSyncCarryReady(progress) && Boolean(progress.base_sync.review));
+  const reviewRow = !requirement.required ? { id: 'review', status: 'skipped' }
+    : carried ? { id: 'review', status: 'carried' }
+      : row('review', reviewed && review.status === 'passed', reviewed && review.status === 'blocked');
   const base = progress.delivery?.base?.status || 'idle';
   return [
     progress.mode === 'hotfix'
@@ -152,7 +289,7 @@ export function deliveryMilestones(progress) {
     row('local_verification', ['passed', 'deferred_to_test'].includes(local.status), local.status === 'failed'),
     row('test_deployment', deployed, !deployed && failedAttempt, attempt ? `${attempt.id} ${attempt.status}` : ''),
     row('test_acceptance', attempt?.status === 'verified', deployed && (failedAttempt || attempt?.status === 'deployed_needs_manual_verification'), attempt && deployed ? `${attempt.id} ${attempt.status}` : ''),
-    row('review', review.status === 'passed' && review.candidate_fingerprint === fingerprint, review.status === 'blocked'),
+    reviewRow,
     row('base_merge', base === 'succeeded', !['idle', 'running', 'succeeded'].includes(base)),
   ];
 }
@@ -169,7 +306,11 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
   const status = featureStatus({ cwd, featureId, progressPath });
   const markdown = join(dirname(status.progressFile), 'progress.md');
   if (!existsSync(markdown)) throw new Error(`[cc-nexs] progress.md not found beside ${status.progressFile}`);
-  if (status.input.state === from && !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried })) {
+  if (from === status.input.state && to !== 'HUMAN_INTERVENTION' && !recover
+      && ['record_review', 'record_test_verification', 'correct_plan'].includes(status.next.action)) {
+    throw new Error(`[cc-nexs] ${status.hint}`);
+  }
+  if (status.input.state === from && (recover || !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried }))) {
     if (!recover) {
       throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a human-authorized recovery uses --recover --authorization-evidence "<the user's instruction>"`);
     }

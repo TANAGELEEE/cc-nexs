@@ -33,18 +33,18 @@ function walk(dir) {
 for (const dir of checkedRoots) walk(dir);
 
 const preset = readFileSync(join(root, 'packages/preset-standard/preset.yml'), 'utf8');
-for (const marker of ['runtimes:', 'claude:', 'codex:', 'pi:', 'models:', 'routing:', 'escalated:', 'lean-high-risk', 'hotfix-p0-p1', 'default_mode: lean', 'model_profile: review', 'model_policy: inherit', 'force_native_agents: true', 'force_pi_subagents: true']) {
+for (const marker of ['runtimes:', 'claude:', 'codex:', 'pi:', 'models:', 'routing:', 'escalated:', 'lean-high-risk', 'hotfix-p0-p1', 'default_mode: lean', 'model_profile: review', 'model_policy: inherit', 'delegation: adaptive', 'force_native_agents: true', 'force_pi_subagents: true']) {
   if (!preset.includes(marker)) errors.push(`preset-standard/preset.yml: missing ${marker}`);
 }
 
 const piSkill = readFileSync(join(root, 'pi/skills/cc-nexs-run/SKILL.md'), 'utf8');
-for (const marker of ['lean (default)', 'cc_nexs_dispatch', 'pi --mode json -p --no-session', 'returns only after every child exits', 'fresh context', 'same model with higher thinking', 'automatic risk routing', 'Lean high/critical', 'Hotfix P0/P1', 'explicit feature role profile remains final', 'ship no provider-specific model IDs']) {
+for (const marker of ['cc_nexs_dispatch', 'pi --mode json -p --no-session', 'returns only after every child exits', 'fresh context', 'execution=adaptive', 'Respect feature overrides', 'dispatch-result']) {
   if (!piSkill.includes(marker)) errors.push(`Pi run skill: missing ${marker}`);
 }
 if (/run_in_background|background Agent calls?/i.test(piSkill)) errors.push('Pi run skill: obsolete background Agent API');
 
 const codexSkill = readFileSync(join(root, 'dist/preset-standard/codex-skills/cc-nexs-run/SKILL.md'), 'utf8');
-for (const marker of ['independent native subagent', 'Never invoke Claude Code', 'same model with higher reasoning effort', 'automatic risk routing', 'Lean high/critical', 'Hotfix P0/P1', 'explicit feature role profile remains final', 'Provider-specific IDs are allowed only in private project/feature config']) {
+for (const marker of ['independent native subagent', 'Never invoke Claude Code', 'execution=adaptive', 'Respect feature overrides', 'reasoning effort', 'run-reviewer', 'dispatch-result']) {
   if (!codexSkill.includes(marker)) errors.push(`Codex run skill: missing ${marker}`);
 }
 

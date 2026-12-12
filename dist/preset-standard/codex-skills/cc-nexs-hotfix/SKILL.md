@@ -1,47 +1,22 @@
 ---
 name: cc-nexs-hotfix
-description: "/cc-nexs:hotfix Codex mirror skill. Use when $cc-nexs-hotfix is explicitly invoked. Hotfix — independent fix branch and BUG document, local verification, independent Review, test acceptance, and Gateway B."
+description: "/cc-nexs:hotfix Codex mirror skill. Use when $cc-nexs-hotfix is explicitly invoked. Repair a bounded fault on an independent branch, verify the user path in test and obtain approval before base integration."
 ---
 
 # /cc-nexs:hotfix for Codex
 
-This explicit-only skill is a thin Codex runtime adapter for `/cc-nexs:hotfix`.
+Follow `../../commands/hotfix.md` as the single source of truth. Use the original arguments. Preserve its role permissions, paths and gates. Never edit progress directly.
 
-## Authoritative Command
+Resolve `../../lib/cc-nexs-cli.mjs` relative to this SKILL.md. Run the CLI from the workspace, preserving authorized flags and evidence.
 
-Read and follow `../../commands/hotfix.md` as the single source of truth for this command. Treat the user's original message after `/cc-nexs:hotfix` as the command arguments.
+## Deterministic Hotfix Control
 
-## Deterministic Hotfix Controls
+`node <resolved-cli-path> init-hotfix <slug> --description <text>`
 
-Resolve `../../lib/cc-nexs-cli.mjs` relative to this SKILL.md. Follow the authoritative command for the applicable initialization, binding, or authorized revision action:
+Follow `../../rules/model-discovery.md` and `cc-nexs dispatch`. Respect feature overrides. Only `execution=adaptive` permits a compatible session to act in role. Keep independent decisions isolated. Record real outcomes with `dispatch-result`.
 
-```text
-node <resolved-cli-path> init-hotfix <slug> --description "<bug description>" [--bug-key YYYYMMDD-slug] [--related <feature-id>] [--repos a,b] [--bug-file <docs-relative.md>]
-node <resolved-cli-path> start-hotfix <bug-key-or-legacy-id> [--level P0|P1|P2|P3] [--related <feature-id>]
-node <resolved-cli-path> revise-hotfix <bug-key-or-legacy-id> --reason "<reason>" --authorization-evidence "<existing user authorization>" [--promote-lean]
-```
+Delegate through an independent native subagent with the role contract in `../../agents/` and the selected reasoning effort. Never invoke Claude Code or a nested CLI directly. Use `run-reviewer` for configured CLI panel members.
 
-New Hotfix tasks use `hotfix/<key>` and one assigned BUG document; never reserve a shared feature number or publish placeholders. Resolve the BUG through `progress.hotfix_document` and keep machine state in `.cc-nexs/hotfixes/<key>/`; legacy `hotfix.md` tasks remain resumable. P0/P1 get an independent Review before test; P2/P3 go from local verification straight to test. `cc-nexs status` prints whether a Review is required: when it is not, dispatch no reviewer, formal or informal. Authorized revisions retain the key/branch and invalidate current evidence; Lean promotion still requires Gateway A.
+Pass `CC_NEXS_PROGRESS_FILE` and the assigned `BUG_FILE` from `progress.hotfix_document` to Hotfix children. Preserve legacy `hotfix.md` locations.
 
-Subsequent local verification, Review recording, test release/verification, release approval, and base integration must use the packaged controls named by the authoritative command. Only an explicitly authorized `approve-release --test-exception` may accept an actual deployed `manual_required` environment gap with exact local/Review and rollback evidence; it preserves the unverified fact and does not authorize production deployment. Never edit progress state or perform ad hoc merge/push operations.
-
-## Codex Runtime Delta
-
-Before role dispatch, read `../../rules/model-discovery.md` and resolve models with `node ../../lib/cc-nexs-cli.mjs dispatch <id> --role <role> --reason "<task>"`, recording real outcomes with `dispatch-result`. Reuse the current host's cached choices before discovery. Show the non-blocking preview on first use or changes; never wait for a reply. Use the current native spawn tool catalog when discovery is needed; retain explicit overrides.
-
-- Dispatch every requested role as an independent native subagent using `../../agents/`; keep implementation, Review, and verification in fresh isolated sessions. Never invoke Claude Code, a Claude subagent tool, or a nested `codex` CLI process.
-- Resolve automatic risk routing once from progress/config/approved-plan: Explicit Lean high/critical can upgrade the first Planner dispatch; discovered plan risk upgrades subsequent Reviewer dispatch without starting a second Planner; Hotfix P0/P1 upgrades Reviewer; an explicit feature role profile remains final. A Reviewer may use a different model or the same model with higher reasoning effort. Provider-specific IDs are allowed only in private project/feature config; public defaults remain portable.
-- Translate `$CLAUDE_PLUGIN_ROOT` to this installed Codex plugin root and preserve the authoritative command's state transitions, gates, counters, validation, and stop behavior.
-- Browser tooling, login/MFA state, and verification-page URL availability are checked only after the exact candidate reaches test and CI delivery completes. They never block delivery. If post-deployment verification cannot run, record `manual_required` / `deployed_needs_manual_verification` with evidence and leave it recoverable; never claim a pass.
-
-## Document Write Map
-
-Preserve exactly the paths declared by the authoritative command: ordinary features use `all-docs/doc/{id}.{slug}/` and `progress.md`; new Hotfix tasks use the BUG identified by `progress.hotfix_document` with machine state in workspace `.cc-nexs/hotfixes/<key>/`. A related BUG uses `doc/<id>.<slug>/bugs/BUG-<key>.md`; otherwise use docs `hotfix/<key>/BUG-001.md`. Keep legacy `hotfix.md`, command-declared `bugs/`, and `docs/solutions/` compatible. Hotfix does not reserve a feature number or publish placeholders. Pass `CC_NEXS_PROGRESS_FILE` and the resolved `BUG_FILE` to Hotfix children; never infer the BUG from a private-state directory. Do not invent Codex-specific alternatives.
-
-## Lean / Hotfix Mode Locks
-
-The authoritative command alone defines `lean and hotfix` semantics. This adapter changes only Codex dispatch and runtime mechanics; it must not restate, reorder, or weaken a mode.
-
-## Completion Rule
-
-The command is complete only when the artifact, state, and summary expected by `../../commands/hotfix.md` are present in the original cc-nexs locations.
+For deployed acceptance, select the browser after test delivery. Preserve the attempt for a genuine `manual_required` blocker. Reuse the current signed-in Codex browser session.

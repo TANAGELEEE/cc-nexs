@@ -19,13 +19,19 @@
 
 | Preset | 適用場景 | 角色 | 工具 | 語言 |
 |--------|---------|------|------|------|
-| `preset-standard` | 通用多倉專案；具體技術棧由私有 overlay 注入 | **lean** 需求與 **hotfix** 修復；Pi 以獨立 Pi 進程隔離每個角色 | 每個 Lean/Hotfix 角色可配置模型與 effort/thinking；公開 preset 不固定模型 ID | 中文 |
+| `preset-standard` | 通用多倉專案；具體技術棧由私有 overlay 注入 | **lean** 需求與 **hotfix** 修復 | 每個 Lean/Hotfix 角色可配置模型與 effort/thinking；公開 preset 不固定模型 ID | 中文 |
 
 新增預設按 [docs/extending-presets.md](./docs/extending-presets.md) 操作。模式和角色選擇見 `preset-standard` 的 [docs/role-map.md](./packages/preset-standard/docs/role-map.md)。
 
-`preset-standard` 新需求使用 Lean。計劃由 Planner 產出，或由使用者在各 runtime 的 plan mode 寫好後以 `/cc-nexs:plan <編號> --from <檔案>` 交給 Planner 只做格式整理。low/medium 計劃直接到 Gateway A 由人審；high/critical 計劃先由獨立的 Plan Reviewer 對照需求與程式碼做事實核查，被阻塞的計劃只修訂一次。每條驗收標準都必須對應任務、本地檢查和 test 檢查，否則 Gateway A 拒絕批准；計劃同時寫明每項驗收需要的帳號與資料及準備方式，Verifier 之後不必停下來詢問。以 `--auto-plan` 初始化的需求，只有 fast-track、low/medium 且不觸及敏感路徑的計劃才會不停頓地通過 Gateway A。
+新需求使用 Lean。Planner 可以自行規劃，或透過 `/cc-nexs:plan <編號> --from <檔案>` 整理既有計畫。每條驗收標準都要對應任務，並以本機檢查（LV）、測試環境驗收（TV）或兩者提供證據。整份計畫要包含本機檢查與實際測試環境操作。例如設定回復可在本機驗證，SDK 則在測試環境跑到輪詢結束並取得最終結果。
 
-驗收是主要關卡，所以每個 Lean candidate 走同一個順序：按 worktree/feature branch 並行實現 → 快速本地檢查（lint、受影響測試、改動頁面；整條生產構建留給 CI）→ 需要時做一次集中 Review → 合入 test 並部署 → 黑箱驗收 → Gateway B。本地無法驗證的項目記錄為結構化 `deferred_to_test`；在 merge-base 上本來就以同樣方式失敗的檢查記錄為 `baseline_failed`，不再阻塞。test 分支是共享疊加環境：其他需求在上面的提交只記錄不攔截，本 workspace 已解過的衝突自動重放，`test_keep_target` 路徑取 test 側，推送被搶先時在新 tip 上重做，只有新的衝突才交給 Developer。之後的流水線只要部署的版本包含本次 integration，也算證明了 candidate；`release-test --resume --wait` 在本次執行內等待 CI，不再中斷。Verifier 依各倉 `.cc-nexs/verify/` 的驗證指南與功能地圖驅動真實系統（`/cc-nexs:verify-skill`）；設定 `verify.panel` 後，多個不同模型的 Verifier 對同一份驗收矩陣各自執行，逐項合併結果，只有一位看到的失敗須由另一位重跑確認才算數。修復後的 test attempt 只複驗修復可能影響的項目。
+Gateway A 綁定需求與計畫。低、中風險可記錄略過計畫審查。高、極高風險由獨立 Plan Reviewer 查核，遇到阻塞可修訂一次。只有明確指定 `--auto-plan` 且符合 fast-track、低或中風險、未涉及敏感路徑等條件，才可自動通過 Gateway A。
+
+規劃時先用 `cc-nexs environment <編號>` 查工作目錄、測試分支落後程度、既有工具與指南。確認目標環境、帳號權限、額度、資料準備及清理。Git 快取可能過期，切換目標仍需授權。以 `/cc-nexs:verify-skill` 維護專案驗證指南。
+
+實作後做本機檢查及必要的 Review，再部署到測試環境。用 `release-test <編號> --resume --wait` 等待同一次 CI。核對實際提供服務的版本和各副本，用 `verify-guides <編號>` 取得候選版本的驗證指南，透過真實用戶端驗證最終結果。用 `--evidence-json` 逐項記錄，本機通過、環境實測、沿用和使用者豁免分開統計。因基礎設施延後的項目必須在測試環境用相同 ID 實測通過。編譯、型別與 lint 檢查不能延後。
+
+預設使用一位獨立 Verifier。設定驗收小組時，`verify.strategy: full` 讓每位成員獨立完成全部必要檢查，`complementary` 可依風險分配不同情境，合計仍須涵蓋全部檢查。僅一人發現的失敗須由另一人獨立重跑。修復後重跑失敗、受阻、受影響及基本檢查。範圍和目標相同時，未受影響的結果可附上前次紀錄 ID 和理由後沿用。
 
 程式碼 Review 在上 test 之前執行，且只用在黑箱驗收照不到的地方：`review.policy: risk`（預設）在 high/critical 計劃，或 candidate 改動 migration、基礎設施與 CI 檔案、以 auth、permission、secrets、payment、deploy 命名的目錄或 `review.required_paths` 時才需要；`review.policy: always` 恢復每個需求都 Review。Review 由設定的 review panel 執行：每位 reviewer 拿到同一份 brief（把這次改動弄壞，每個發現都要用實際執行證明），各自用自己的模型並行審查，可以是原生子代理或其他 agent CLI（`codex-cli`、`claude-cli`、`agy-cli`、`dsh-cli`、`pi-cli`）。有 reviewer 回報 P0/P1 時，Judge 逐條復跑其命令，只有確認跑得出來的失敗才阻塞。修復後，每個阻塞 finding 都有同 id 的本地檢查通過、且沒有改動敏感路徑，就沿用原 Review；否則做一次 delta closure。驗收後 base 前進但仍能乾淨合併時，已驗收的 candidate 與證據保持有效；真正衝突時把 base 合進需求分支、本地構建後直接走 MR，不再重新 Review 或重新上 test。Hotfix 同樣適用：P0/P1 上 test 前 Review，P2/P3 以 test 驗收把關。瀏覽器、登入/MFA 與驗收頁面 URL 都只屬於部署後 verification；計劃沒有預授權的能力缺失進入可恢復的 `manual_required`，不回滾 test merge/CI。無法作為一個計劃整體審核與驗收的需求，拆成多個分別批准的 Lean 需求。
 
@@ -51,11 +57,13 @@ review:
   required_paths:              # 額外需要 Review 的倉內路徑 glob
     - src/lib/public-apis/**
 verify:
-  panel:                       # 兩位以上 Verifier 跑同一份矩陣；不設定 = 一位 Verifier
+  strategy: full               # complementary 可將不同情境分給不同成員
+  panel:                       # 不設定時只使用一位 Verifier
     - id: v1                   # 角色路由
     - id: v2
       profile: acceptance-alt  # 或 model: <id>
 workflow:
+  delegation: adaptive         # isolated 強制使用獨立工作階段
   local_verify:
     heavy:                     # cc-nexs heavy -- <命令>：workspace 共用的構建／測試／dev server 名額
       slots: 2
@@ -125,7 +133,7 @@ models:
 
 遷移只移除結構化精確匹配舊模板的完整預設對映；任何自定義 role/profile/routing 都會保留。`--bind-plan-risk` 是獨立 opt-in：僅將 hash 驗證透過的 concrete risk 回填舊 Gateway A，並記錄 migration event；stale/缺失/歧義 scope 會拒絕寫入。
 
-Claude Code 的 Lean 四角色全部使用獨立 Claude 子代理；Codex 的 Lean 四角色全部使用獨立 native agent；Pi 透過 `cc_nexs_dispatch` 為每個角色啟動獨立的 headless Pi 進程，逐個傳入 `--model` 與 `--thinking`，不需任何子代理套件，也無需在 `.pi/settings.json` 再維護一份角色對映。Pi 的 `fallback_models` 只重試失敗任務，不重複執行已成功的並行 sibling。
+`cc-nexs dispatch` 會自動找到隨附的 preset。例行工作回傳 `execution=adaptive` 時，若能遵守相同的角色權限、模型和推理設定，目前工作階段可擔任 Planner 或經授權的 Developer。獨立判斷、平行作業、明確的模型覆寫、高風險及修復工作仍須隔離。Claude Code 和 Codex 委派給原生代理，Pi 透過 `cc_nexs_dispatch` 啟動獨立程序。
 
 ## 目錄結構
 
@@ -333,6 +341,10 @@ Claude Code、Codex 和 Pi 共享同一命令語義，但使用各執行時的�
 /cc-nexs:build [--phase=...]      # 按 git diff 自動選 build/test 命令並跑
 /cc-nexs:verify-skill <倉> [--docs|--workspace] [--refresh] # 產生或稽核驗證指南與功能地圖（依序：倉內、文檔倉、本地 workspace 的 .cc-nexs/verify/）
 cc-nexs stats --all [--since <日期>] [--remote]   # 彙總輪數、驗收結果、停頓與反覆出現的共同原因（--remote：含其他機器分享的需求）
+cc-nexs init-lean search-page --description "搜尋商品" --repos api  # 占號、建立工作目錄並初始化進度
+cc-nexs environment <編號>       # 規劃前查看環境與指南
+cc-nexs status <編號>            # 唯讀查詢
+cc-nexs next <編號>              # 依已登記的證據推進到下一個動作
 cc-nexs share-progress <編號>     # 把需求進度快照分享給其他機器（每次停下時執行）
 cc-nexs heavy -- <命令>           # 在 workspace 共用名額內執行構建／測試／dev server，並限制記憶體
 cc-nexs release-test <編號> --resume --wait   # 在本次執行內等待 test 部署完成
@@ -388,6 +400,8 @@ Hotfix 直接建立 `hotfix/<key>` 和 `.worktrees/<key>/<repo>/`。有關聯需
 角色只寫職責內檔案，不執行 Git mutation。唯一的直接 docs-base 寫入是普通需求的 Custodian 第一階段佔號，且只能新建一個此前不存在的需求目錄。普通提交不執行 `git pull`。使用者明確授權合併到 master 後，由 Custodian fetch 並把最新 base 合入 feature，程式碼倉先合併、all-docs 第二階段歸檔最後合併；同一釋出任務隨後完整刪除遠端 feature、本地 feature、worktree 和 candidate ref。只有使用者明確要求保留遠端分支時才例外。
 
 具體階段命令（角色單步呼叫）由各 preset 決定，詳見各 preset 的 README。
+
+由控制器維護 `progress.json`。保留占號時建立的 README 和標記檔直到 `finalize-docs`。可在 `verify-local`、`record-review` 或 `record-test-verification` 加上 `--advance` 直接取得下一個動作。`next` 不會啟動 CI、批准或合併。Review 依完整候選版本相對基線的差異判定，包含先前提交與重新命名前後的路徑。
 
 ## 設計原則
 

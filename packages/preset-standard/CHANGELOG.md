@@ -4,6 +4,26 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-12
+
+### Added
+
+- `init-lean` reserves the feature number, creates worktrees and initializes the localized task ledger. Repeating it with the reserved ID can resume setup or add missing repositories before review.
+- `environment` shows a read-only inventory of test targets, cached branch lag, driver availability and guide locations. `verify-guides` resolves the candidate instructions after deployment.
+- `next` and `--advance` on evidence commands persist ready transitions and stop at actions or gates. `status` stays read-only. `stats` counts automatic transitions and shows the latest recorded coverage.
+
+### Changed
+
+- Reduced shared prompts and runtime adapters. `workflow.delegation: adaptive` allows compatible hosts to handle routine planning and authorized implementation in session. Use `isolated` to always delegate. Independent assessment, high-risk work, explicit model overrides and parallel assignments retain isolation.
+- Each Lean acceptance criterion needs a task and local or deployed evidence, with both kinds present across the plan. New Hotfix BUG scopes include numbered consumer checks. Existing bound documents keep their original hashes.
+- Record each deployed check using `--evidence-json` instead of a free-text pass. Single, sharded and panel results distinguish local evidence, live observations, validated carry and authorized waivers. Every deferred check needs fresh test proof. Panels can opt into `verify.strategy: complementary` for shared coverage. The default is `full`.
+
+### Fixed
+
+- Review policy uses the full candidate diff, including earlier commits and both ends of a rename. A repair that first introduces a sensitive change gets a full Review. P2/P3 Hotfixes respect the configured policy.
+- Resuming a pending Review can record its result without a rollback. Preserved reservation files no longer interfere with final documentation. Manual blockers retain the deployed attempt and cannot hide a product failure.
+- Packaged and source controllers find their preset without host environment variables. Windows resolves explicit executables, npm launchers and supported UTF-8 Python launchers without implicit shell parsing.
+
 ## [0.20.0] - 2026-11-18
 
 Fewer Review and test rounds, from the 0.18/0.19 sessions on both machines (5 Lean tasks, all rated high: 45 test attempts, 38 delta closures of which 2 blocked).

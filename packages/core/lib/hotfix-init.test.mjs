@@ -44,14 +44,17 @@ function fillScope(file) {
   const startTable = text.indexOf('| Check |');
   if (startTable !== -1 && startTable < end) text = text.slice(0, startTable) + '| Check | 命令/Driver |\n|---|---|\n| BUG-repro | node --check repair.js |\n\n' + text.slice(end);
   else text = text.replace('<!-- HOTFIX-SCOPE END -->', '| Check | 命令/Driver |\n|---|---|\n| BUG-repro | node --check repair.js |\n<!-- HOTFIX-SCOPE END -->');
-  writeFileSync(file, text);
+  writeFileSync(file, text.replace('<!-- HOTFIX-SCOPE END -->', '| Check | Journey |\n|---|---|\n| TV-001 | Run client through completion |\n<!-- HOTFIX-SCOPE END -->'));
 }
 
 test('Hotfix CLI creates hotfix branches and one BUG document without reserving or pushing a feature number', () => {
   const root = fixture();
   try {
     const before = git(join(root, 'all-docs.git'), 'rev-parse', 'main');
+    writeFileSync(join(root, 'cc-nexs.config.json'), JSON.stringify({ language: 'zh-TW' }));
     const result = init(root);
+    assert.match(readFileSync(result.document, 'utf8'), /# BUG 20260926-repair · repair[\s\S]*現象： Repair the existing failure/);
+    assert.match(readFileSync(result.progressFile.replace('progress.json', 'progress.md'), 'utf8'), /updated_at: \d/);
     assert.equal(result.reserved, false);
     assert.equal(git(join(root, 'all-docs.git'), 'rev-parse', 'main'), before);
     assert.equal(existsSync(join(root, '.cc-nexs', 'reservations')), false);
@@ -62,8 +65,12 @@ test('Hotfix CLI creates hotfix branches and one BUG document without reserving 
     assert.equal(init(root).document, result.document);
     assert.throws(() => runCcNexsCommand(['start-hotfix', result.feature.id], { cwd: root }), /intended_paths|matrix/);
     fillScope(result.document);
+    const filled = readFileSync(result.document, 'utf8');
+    writeFileSync(result.document, filled.replace('TV-001', 'not-numbered'));
+    assert.throws(() => runCcNexsCommand(['start-hotfix', result.feature.id], { cwd: root }), /acceptance matrix/);
+    writeFileSync(result.document, filled);
     const started = runCcNexsCommand(['start-hotfix', result.feature.id], { cwd: root });
-    assert.equal(started.hotfix.review_required, true);
+    assert.equal(started.hotfix.review_required, false);
     assert.equal(started.state, 'HOTFIX_IMPLEMENTING');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -138,6 +145,7 @@ test('authorized Hotfix revision and Lean promotion retain identity and branches
     const promoted = runCcNexsCommand([...args, '--promote-lean'], { cwd: root });
     assert.equal(promoted.mode, 'lean');
     assert.equal(promoted.state, 'PLANNING');
+    assert.match(readFileSync(promoted.progressFile.replace('progress.json', 'progress.md'), 'utf8'), /current_state: PLANNING/);
     assert.equal(realpathSync(resolveFeatureProgress({ cwd: root, featureId: result.feature.id })), realpathSync(promoted.progressFile));
     assert.equal(readProgressV2(promoted.progressFile).feature.id, result.feature.id);
     for (const assignment of result.assignments) assert.equal(git(assignment.worktree, 'branch', '--show-current'), 'hotfix/20260926-repair');

@@ -18,7 +18,3 @@ Use the [brainstorming skill](../skills/brainstorming/SKILL.md) to clarify the s
 5. Return the file path, key gaps, and the next step for the mode: `/cc-nexs:plan <id>` for Lean. If continuation is authorized and there are no key gaps, execute the next step; otherwise, this brainstorming session ends here.
 
 Output only requirements.md; do not create additional design documents and do not modify progress.json/progress.md. Single-file copy fixes do not require this command; Hotfix uses a separate hotfix flow.
-
-## Model dispatch preview
-
-Before any role dispatch, follow `<plugin-root>/rules/model-discovery.md` and resolve models with `cc-nexs dispatch <id> --role <role> --reason "<task>"`: show its preview when it prints one, start immediately without waiting for a reply, and record the actual result with `dispatch-result`. Apply real user corrections before start or to the next batch; never restart a running role merely to change models. This applies to the current runtime, including Claude-native single-step commands. Commands that do not dispatch roles need no model discovery.

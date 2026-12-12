@@ -1,119 +1,46 @@
 # 计划 — 01.demo-feature
 
-> 本文件是 Lean 模式唯一计划、Review 与验证摘要。详细运行日志保留在本地临时目录，不粘贴到此文件。
+示例假设仓库 ID 为 `api`，使用 Maven 和 Spring。执行前根据实际仓库核对路径、命令、测试入口和权限。
 
 <!-- APPROVAL-SCOPE START -->
 
-## 现状与边界
+复用现有连接池的就绪信号。基础探针只返回状态，详情接口按依赖报告可用性，禁止返回连接串、账号和异常堆栈。仅开放已批准的两个只读探针。回滚时撤回探针配置和对应路由。
 
-- 可复用实现：
-- 影响仓库/模块：
-- 非目标：
+- risk_tier: high
+- delivery_lane: standard
+- test_delivery.api: deploy
 
-## 技术方案
+增加免登录路由改变了访问边界。独立审查需确认 `src/main/java/auth/HealthAccess.java` 只允许目标路径，不扩大其他资源的权限。
 
-- 核心设计：
-- 前后端/API 契约：
-- 数据库与配置：
-- 兼容与回滚：
+| Task | AC | 仓库 | 允许修改路径 | 目标 |
+|---|---|---|---|---|
+| T-001 | AC-001, AC-002, AC-003 | api | src/main/java/health/, src/main/java/auth/HealthAccess.java, src/test/java/health/ | 实现探针及异常、就绪状态回归测试 |
 
-## 任务与并行波次
+## 本地验证
 
-| Task | AC | 仓库 | 允许修改路径 | 依赖 | 验证 | 波次 |
-|---|---|---|---|---|---|---|
-| T-001 | AC-001 |  |  | 无 |  | W1 |
+| Check | AC | 类型 | 命令/Driver | 通过条件 |
+|---|---|---|---|---|
+| LV-001 | AC-001 | compile | ./mvnw -q compile | 退出码为 0 |
+| LV-002 | AC-002, AC-003 | unit | ./mvnw -q -Dtest=HealthEndpointTest test | 模拟依赖失败时不泄露敏感信息，启动中返回 503，就绪后恢复 200 |
 
-## 交付策略
+## 测试环境验收
 
-- delivery_lane: pending
-- Fast-track 资格：复用既有能力 / 无新增表结构或迁移 / 无新增基础设施与密钥 / 无公开破坏性契约 / 风险为 low 或 medium
-- 不满足项与理由：
+在已授权的 test 主机核对每个副本的服务版本。只读探测，无需账号、额外数据或清理。不在共享环境中断开依赖。
 
-## Test 交付拓扑
-
-每个代码仓必须保留一条机器可解析的策略行；`deploy` 必须配置 `test_branch`，`local` 仅用于从精确 candidate worktree 本地启动并连接已部署的 test 服务。
-
-- test_delivery.<repo-id>: deploy / local
-
-| 仓库 | Candidate 去向 | 验证方式 |
-|---|---|---|
-|  | test_branch / local | 部署到 test / 本地启动并连接 test 后端 |
-
-## 本地验证矩阵
-
-| Check | AC | 类型 | 命令/Driver | 通过条件 | 无法本地执行时的 Test 动作 |
-|---|---|---|---|---|---|
-| LV-001 | AC-001 | targeted build/test/start/smoke |  |  |  |
-
-## Test 环境验收矩阵
-
-| Check | AC | 环境动作 | 通过条件 |
+| Check | AC | 用户操作 | 通过条件 |
 |---|---|---|---|
-| TV-001 | AC-001 |  |  |
-
-## 风险与发布
-
-- risk_tier: pending
-- 风险判断依据：
-- 集中 Review 关注点：
-- 发布顺序：
-- 回滚方案：
-
-## 复杂度与规模
-
-- 复杂度：low / medium / high
-- 高风险项：无 / 多模块高耦合 / 公开契约破坏 / 权限或资金高风险 / 破坏性迁移 / 其他
-- 规模建议：保持单个 Lean 需求 / 拆分为多个 Lean 需求
-- 判断依据：
+| TV-001 | AC-001 | 使用监控客户端通过测试网关调用 GET /api/health | 200 毫秒内返回 200，客户端成功解析 {"status":"ok"} |
 
 <!-- APPROVAL-SCOPE END -->
 
 ## 计划审核
 
-- 审核轮次：
-- P0/P1 阻塞项：
-- 非阻塞建议：
-- 计划审核结论：待执行
-
-## 执行状态
-
-| Task | 状态 | 修改路径 | Candidate | 备注 |
-|---|---|---|---|---|
-
-## 本地验证记录
-
-| Attempt | Candidate fingerprint | 结果 | 证据摘要 |
-|---|---|---|---|
-
 ## 集中 Review
-
-- Reviewed fingerprint：
-- P0/P1 阻塞项：
-- P2/P3 非阻塞项：
-- 结论：待执行
-
-## Review 闭环
-
-- 修复的问题编号：
-- Delta fingerprint：
-- 结论：待执行
 
 ## Test 环境验收
 
-| Attempt | Environment revision | AC 覆盖 | 结果 | 证据摘要 |
-|---|---|---|---|---|
-
 ## 最终 AC 覆盖
-
-| AC-ID | 本地证据 | Test 证据 | 结果 |
-|---|---|---|---|
 
 ## 计划变更
 
-| 日期 | 变更 | 是否影响批准范围 | 处理 |
-|---|---|---|---|
-
 ## Gateway B 变更请求
-
-| ID | 类型 | 提出人 | 影响 AC | 允许修改路径 | 意见 | 状态 |
-|---|---|---|---|---|---|---|

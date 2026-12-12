@@ -7,7 +7,7 @@ cc-nexs provides experimental Pi support for the `preset-standard` lean and hotf
 Supported end to end:
 
 - Lean plan, independent plan review, two human gates, local verification, a consolidated Review where the review policy requires it, test verification, and base integration
-- Lean Planner, Plan Reviewer, Developer, Reviewer, and Verifier isolation
+- Independent Plan Reviewers, Reviewers and Verifiers. When `dispatch` returns `execution=adaptive` the host can assume a routine Planner or authorized Developer role with matching permissions and executor settings. `workflow.delegation: isolated` always uses a separate child.
 - workspace-aware build and Git Custodian commands
 - progress v2 state, counters, artifacts, and status/doctor commands
 - P0/P1/P2/P3 hotfix grading, isolated repair/review/regression, and candidate recording
@@ -62,7 +62,7 @@ For local development:
 pnpm install:local:pi
 ```
 
-The local installer requires either supported subagent package first, then builds and validates cc-nexs. It prefers the minimal ego runtime probe shown above. If ego is unavailable, it checks the installed Pi packages and effective computer-use configuration. Missing providers warn instead of blocking any deterministic work, including test merge/CI delivery. After deployment, unavailable browser/login capability records `manual_required` and can be resumed manually or automatically later.
+The local installer builds and validates cc-nexs without a subagent package. It prefers the minimal ego runtime probe shown above. If ego is unavailable, it checks the installed Pi packages and effective computer-use configuration. Missing providers warn instead of blocking any deterministic work, including test merge/CI delivery. After deployment, unavailable browser/login capability records `manual_required` and can be resumed manually or automatically later.
 
 All generated cc-nexs Pi skills set `disable-model-invocation: true`, so Pi excludes them from the model's available-skill prompt. Start cc-nexs only with `/cc-nexs:*` or `/skill:cc-nexs-*`; ordinary natural-language requests do not activate the package. Package role descriptions likewise permit dispatch only from that explicitly started parent workflow.
 
@@ -146,7 +146,7 @@ Gateway A/B only pause cc-nexs role dispatch. They do not block the parent Pi se
 
 Hotfix creates `hotfix/<key>` and `.worktrees/<key>/<repo>/` from latest configured bases without a shared feature number or placeholder push. The BUG lives in a related feature's `doc/<id>.<slug>/bugs/BUG-<key>.md`, or docs `hotfix/<key>/BUG-001.md` when unrelated. `progress.hotfix_document` locates the BUG; machine state/config stay in workspace `.cc-nexs/hotfixes/<key>/`. Legacy `hotfix.md` tasks remain resumable.
 
-Bind intended paths, required P0/P1 AC/rollback fields, and a matrix of actual local commands. Use the configured driver or direct structured results from those commands. P0/P1 require independent Review before test; P2/P3 are gated by test verification. Exact-candidate test delivery and independent verification precede Gateway B and base integration. Explicit user authorization may use the same gateway's `--test-exception` only after real deployment is blocked on verification capability, with passed exact local/Review evidence, environment evidence, and rollback proof. Preserve the test gap; do not infer production deployment authorization.
+Bind intended paths, required P0/P1 AC/rollback fields, actual local commands and TV rows for the affected user journey. Use the configured driver or direct structured results from those commands. P0/P1 require independent Review before test; P2/P3 are gated by test verification. Exact-candidate test delivery and independent verification precede Gateway B and base integration. Explicit user authorization may use the same gateway's `--test-exception` only after real deployment is blocked on verification capability, with passed exact local/Review evidence, environment evidence, and rollback proof. Preserve the test gap; do not infer production deployment authorization.
 
 Existing delta/circuit limits remain. `revise-hotfix` records an already-authorized same-fault scope/severity revision on the original key/branch, preserving history and invalidating current evidence. `--promote-lean` creates `<BUGstem>.lean/` beside the original BUG and returns to Gateway A for contract/schema/permission expansion, without a new number.
 

@@ -5,10 +5,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import { loadConfig, loadWorkspaceConfig } from './config-loader.mjs';
+import { resolveCliCommand } from './cli-command.mjs';
+import { loadWorkspaceConfig } from './config-loader.mjs';
+import { configuredPluginRoot } from './config-root.mjs';
 import { jsonValuesEqual } from './canonical-json.mjs';
 import { reviewRequirement, reviewSatisfied } from './review-policy.mjs';
-import { assertLocalCandidateWorktree } from './candidate-context.mjs';
+import { assertLocalCandidateWorktree, loadCandidateConfig } from './candidate-context.mjs';
 import { assertHotfixScopeCurrent, extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs';
 import { assertCandidateExcludesTestHistory, integrateCandidateToTest, removeIntegrationWorktree, resolveCandidateCommit, resolveDeployedRevision, targetForeignCommits } from './git-custodian.mjs';
 import { approvedPlanDeliveryContract, extractApprovalScope } from './plan-contract.mjs';
@@ -42,14 +44,9 @@ export function preflightTestRelease({
   const workspaceRoot = findWorkspaceRoot(cwd, progressFile);
   const workspace = loadWorkspaceConfig({ projectRoot: workspaceRoot });
   if (!workspace) throw new Error('[cc-nexs] workspace config is required for automatic test release');
-  const pluginRoot = process.env.CC_NEXS_PLUGIN_ROOT
-    || process.env.CLAUDE_PLUGIN_ROOT
-    || process.env.CODEX_PLUGIN_ROOT
-    || process.env.PLUGIN_ROOT
-    || null;
-  const config = loadConfig({ projectRoot: workspaceRoot, ...(pluginRoot && { presetRoot: pluginRoot }) });
+  const config = loadCandidateConfig(workspaceRoot);
   const progress = readProgressV2(progressFile);
-  assertRuntimeCompatible(progress, runtimeIdentity(pluginRoot));
+  assertRuntimeCompatible(progress, runtimeIdentity(configuredPluginRoot()));
   const planDelivery = progress.mode === 'lean'
     ? approvedPlanDeliveryContract(progress, dirname(progressFile))
     : { version: 0, lane: 'standard', repositories: {} };
@@ -70,7 +67,7 @@ export function preflightTestRelease({
   if (hotfix) {
     if (progress.mode !== 'hotfix') throw new Error(`[cc-nexs] --hotfix requires mode hotfix, found ${progress.mode}`);
     const allowedStates = verification
-      ? ['HOTFIX_TEST_RELEASE', 'HOTFIX_TEST_VERIFYING', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY']
+      ? ['HOTFIX_TEST_RELEASE', 'HOTFIX_TEST_VERIFYING', 'PARSE_HOTFIX_TEST', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY']
       : retry ? ['HOTFIX_TEST_RELEASE', 'HOTFIX_TEST_RELEASE_BLOCKED', 'HOTFIX_TEST_MERGE_CONFLICT'] : ['HOTFIX_TEST_RELEASE'];
     if (!allowedStates.includes(progress.state)) {
       throw new Error(`[cc-nexs] hotfix test release requires HOTFIX_TEST_RELEASE readiness, found ${progress.state}`);
@@ -79,7 +76,7 @@ export function preflightTestRelease({
   } else if (progress.mode === 'hotfix') {
     throw new Error('[cc-nexs] hotfix test release requires the explicit --hotfix control');
   } else if (!(verification
-    ? ['TEST_RELEASE', 'TEST_VERIFYING', 'TEST', 'REGRESSION', 'FINAL_QA', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'].includes(progress.state)
+    ? ['TEST_RELEASE', 'TEST_VERIFYING', 'PARSE_TEST_VERIFY', 'TEST', 'REGRESSION', 'FINAL_QA', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'].includes(progress.state)
     : (retry ? ['TEST_RELEASE', 'TEST_RELEASE_BLOCKED', 'TEST_MERGE_CONFLICT'] : ['TEST_RELEASE']).includes(progress.state))) {
     throw new Error(`[cc-nexs] test release requires TEST_RELEASE readiness, found ${progress.state}`);
   }
@@ -566,14 +563,15 @@ function invokeDriver(context, attempt, operation) {
 export function invokeTestReleaseDriver({ driver, workspaceRoot, payload, resolveRevision = null }) {
   let output;
   try {
-    output = execFileSync(driver.command, driver.args, {
+    const resolved = resolveCliCommand(driver.command, driver.args, { cwd: workspaceRoot, allowPythonLauncher: true });
+    output = execFileSync(resolved.command, resolved.args, {
       cwd: workspaceRoot,
       encoding: 'utf8',
       input: `${JSON.stringify(payload)}\n`,
       timeout: driver.timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, CC_NEXS_RELEASE_ATTEMPT: payload.attempt, CC_NEXS_RELEASE_ENVIRONMENT: payload.environment },
+      env: { ...process.env, ...resolved.env, CC_NEXS_RELEASE_ATTEMPT: payload.attempt, CC_NEXS_RELEASE_ENVIRONMENT: payload.environment },
     }).trim();
   } catch (error) {
     if (error.code === 'ETIMEDOUT' || /Authenticated CI receipt unavailable|resume this exact attempt/i.test(error.stderr?.toString() || '')) return { status: 'awaiting_receipt', reason: `Driver receipt unavailable: ${error.message}`, pipeline: payload.previous?.pipeline || null, deployment: payload.previous?.deployment || null, environment_revision: payload.previous?.environment_revision || null };

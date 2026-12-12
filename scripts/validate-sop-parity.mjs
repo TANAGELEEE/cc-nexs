@@ -69,6 +69,7 @@ function validatePresetModes() {
     'lean-high-risk',
     'hotfix-p0-p1',
     'escalated:',
+    'delegation: adaptive',
     'local_verify:',
     'fix_per_bug: 2',
     'doc_dir: "all-docs/doc/{id}.{slug}/"',
@@ -78,178 +79,106 @@ function validatePresetModes() {
     'claude_provider: ego-lite',
     'claude_fallback: chrome-devtools-mcp',
     'codex_provider: current-browser-session',
-  'pi_provider: ego-lite',
-  'provider: "@injaneity/pi-computer-use@0.4.3"',
-  'headless: true',
+    'pi_provider: ego-lite',
+    'provider: "@injaneity/pi-computer-use@0.4.3"',
+    'headless: true',
   ]);
+}
+
+const CORE = join(ROOT, 'packages', 'core');
+
+function check(file, required, forbidden = []) {
+  const text = read(file);
+  mustContain(file, text, required);
+  for (const pattern of forbidden) {
+    if (pattern.test(text)) fail(`${file}: obsolete workflow instruction ${pattern}`);
+  }
 }
 
 function validateInitCommand() {
-  const path = join(SRC_NEXS, 'commands', 'init.md');
-  const text = read(path);
-  mustContain(path, text, [
-    '--mode=lean|hotfix',
-    '--risk-tier=auto|low|medium|high|critical',
-    /(?:默认 `lean`|new requirements default to `lean`)/,
-    'createWorkspaceWorktrees',
-    '.worktrees/<id>-<slug>/<repo-id>/',
-    'templates/${MODE}/',
-    '"mode"',
-    'requirements.md',
-    'progress.md',
-    'progress.json',
-    'config.json',
-    'config_version',
-    'risk_tier',
-    'plan.md',
-    'init-hotfix',
-    /(?:Hotfix 提前分流|Hotfix Early Routing)/,
-    /(?:不运行后续编号|subsequent numbering[^\n]*do not run)/,
-  ]);
+  check(join(SRC_NEXS, 'commands/init.md'), [
+    '--mode=lean|hotfix', '--risk-tier=auto|low|medium|high|critical', 'init-hotfix',
+    'cc-nexs-cli.mjs init-lean <slug> --description', '--repos', '--auto-plan', 'reservation README',
+  ], [/rm\s+.*README/, /writeFileSync|createProgressV2|createWorkspaceWorktrees/]);
 }
 
 function validateRunCommand() {
-  const path = join(ROOT, 'packages', 'core', 'commands', 'run.md');
-  const text = read(path);
-  mustContain(path, text, [
-    'after a stage completes, immediately enter the next stage',
-    'Stop only at Lean Gateway A/B',
-    'PLAN_PENDING_HUMAN',
-    'CONSOLIDATED_REVIEW',
-    'RELEASE_PENDING_HUMAN',
-    'BASE_MERGING',
-    'MODE=$(grep -oE',
-    'lean|hotfix',
-    'Role → command dispatch table',
-    'Git Custodian',
-    'candidate commit',
-    'progress.json',
-    'HOTFIX_RELEASE_PENDING_HUMAN',
-    '--no-auto-test-release',
-    'TEST_RELEASE',
-    '/cc-nexs:release-test',
-    '/cc-nexs:plan <id>',
-    '/cc-nexs:execute <id>',
-    '/cc-nexs:lean-review <id>',
-    '/cc-nexs:verify-local <id>',
-    '/cc-nexs:approve-release <id>',
-    '/cc-nexs:request-release-changes <id>',
-    'GATEWAY_B_CHANGE_REQUESTED',
-    'SCOPE_CHANGE_REQUESTED',
-    '完整 Review 只有一次；修复由 controller 判定沿用 Review 或做一次 delta closure',
-    'migrate-feature-config',
-    'cc-nexs-cli.mjs dispatch <id>',
-    'dispatch-result <id>',
-    'featureConfig',
-    'matched_rules',
-    'CC_NEXS_PROGRESS_FILE',
-    'progress.hotfix_document',
-    '--test-exception',
+  check(join(CORE, 'commands/run.md'), [
+    'cc-nexs next <id>', 'status <id>', '--advance', '--no-auto-test-release',
+    'rules/run-lean.md', 'rules/run-hotfix.md', 'Git Custodian', 'commit-candidate',
+    'migrate-feature-config', 'cc-nexs dispatch <id>', 'execution=adaptive', 'dispatch-result',
+    'environment <id>', 'verify-guides <id>', '/cc-nexs:verify-local <id>', '/cc-nexs:release-test <id>',
+    '--resume --wait', '--manual-required --evidence-json', 'human_input_required',
+    'check, reason, attempted, required_input, resume_action', 'base-preflight <id>',
+    '/cc-nexs:approve-release <id>', '--test-exception', 'finalize-docs <id>',
+  ], [/MODE=\$\(grep/, /--manual-required --evidence\s/, /writeProgressV2|appendProgressEvent/]);
+  check(join(CORE, 'commands/status.md'), ['cc-nexs-cli.mjs status <id>', 'read-only'], [/cc-nexs-cli\.mjs (?:advance|next)\b/]);
+  check(join(CORE, 'rules/run-lean.md'), [
+    '/cc-nexs:plan <id>', '/cc-nexs:execute <id>', '/cc-nexs:lean-review <id>', '/cc-nexs:lean-verify <id>',
+    'PLAN_PENDING_HUMAN', 'RELEASE_PENDING_HUMAN', 'record-plan-review', 'record-amendment-review',
+    'review_delta', 'review_gateway_b_delta', 'before test', '/cc-nexs:request-release-changes <id>',
   ]);
+  check(join(CORE, 'rules/run-hotfix.md'), [
+    'CC_NEXS_PROGRESS_FILE', 'BUG_FILE', 'progress.hotfix_document', 'hotfix-developer', 'hotfix-reviewer', 'hotfix-verifier',
+    'record-review <id> --document-findings --advance', '--closure', 'release-test <id> --hotfix', 'HOTFIX_RELEASE_PENDING_HUMAN',
+  ]);
+  check(join(SRC_NEXS, 'commands/lean-verify.md'), [
+    'verify-panel', 'complementary', '--verifier-json', '--shard-json', '--confirm-json', '--evidence-json',
+    'from_attempt', 'authorization_evidence', 'fresh evidence',
+  ]);
+  check(join(CORE, 'commands/verify-local.md'), ['--preflight', '--advance', 'deferred_to_test', 'baseline_failed', 'test_action'],
+    [/Lean-only deferral|Hotfix .*never defers|deferred_to_test. is Lean-only/i]);
 }
 
 function validatePlanReview() {
-  const planPath = join(SRC_NEXS, 'commands', 'plan.md');
-  mustContain(planPath, read(planPath), ['PLAN_REVIEWING', 'lean-plan-reviewer', 'record-plan-review', '计划审核结论:', 'PLAN_REVIEW_BLOCKED']);
-  const rulePath = join(ROOT, 'packages', 'core', 'rules', 'run-lean.md');
-  mustContain(rulePath, read(rulePath), ['PARSE_PLAN_REVIEW', 'lean-plan-reviewer / review_plan', 'record-plan-review']);
-  const agentPath = join(SRC_NEXS, 'agents', 'lean-plan-reviewer.md');
-  mustContain(agentPath, read(agentPath), ['计划审核结论: PASS', '计划审核结论: NEEDS_REVISION', 'P0/P1']);
+  check(join(SRC_NEXS, 'commands/plan.md'), [
+    'environment <id>', 'PLAN_REVIEWING', 'lean-plan-reviewer', 'record-plan-review', '计划审核结论:',
+    'PLAN_REVIEW_BLOCKED', '--skipped', '--auto', 'LV, TV or both',
+  ]);
+  check(join(SRC_NEXS, 'agents/lean-plan-reviewer.md'), ['计划审核结论: PASS', '计划审核结论: NEEDS_REVISION', 'P0/P1']);
+  for (const locale of ['', 'zh-TW', 'en-US']) {
+    const dir = join(SRC_NEXS, 'templates', locale);
+    const file = join(dir, 'lean/plan.md');
+    const scope = read(file).split('<!-- APPROVAL-SCOPE START -->')[1]?.split('<!-- APPROVAL-SCOPE END -->')[0] || '';
+    if (/- (?:结论：待执行|結論：待執行|Conclusion: (?:To be executed|Pending execution))/.test(read(file))) {
+      fail(`${file}: an optional code Review must not default to pending`);
+    }
+    mustContain(file, scope, ['T-001', 'LV-001', 'TV-001', 'risk_tier:', 'delivery_lane:', 'test_delivery.']);
+    check(join(dir, 'hotfix/progress.md'), ['cc-nexs next', 'P0/P1', 'review.policy: always', 'Gateway B', 'revise-hotfix'],
+      [/P3 (?:likewise|同样|同樣)/]);
+    const bug = join(dir, 'hotfix/hotfix.md');
+    const bound = read(bug).split('<!-- HOTFIX-SCOPE START -->')[1]?.split('<!-- HOTFIX-SCOPE END -->')[0] || '';
+    mustContain(bug, bound, ['intended_paths:', 'affected_acs:', 'rollback_owner:', 'rollback_steps:', '| Check |', /(?:命令|Command)\/Driver/, 'TV-001']);
+  }
 }
 
 function validateHotfixCommand() {
-  const path = join(SRC_NEXS, 'commands', 'hotfix.md');
-  const text = read(path);
-  mustContain(path, text, [
-    'P0',
-    'P1',
-    'P2',
-    'P3',
-    'mode=hotfix',
-    'hotfix.md',
-    'init-hotfix',
-    'hotfix/<key>',
-    '.cc-nexs/hotfixes/<key>/',
-    'progress.hotfix_document',
-    'doc/<id>.<slug>/bugs/BUG-<key>.md',
-    'hotfix/<key>/BUG-001.md',
-    'revise-hotfix',
-    '--authorization-evidence',
-    '--promote-lean',
-    '--test-exception',
-    /P0\/P1 get an independent Review before test; P2\/P3 are gated by test verification/,
-    'HOTFIX-SCOPE',
-    'start-hotfix',
-    'HOTFIX_LOCAL_VERIFYING',
-    'HOTFIX_DELTA_REVIEW',
-    'HOTFIX_TEST_RELEASE',
-    'HOTFIX_RELEASE_PENDING_HUMAN',
-    /(?:同一模型但更高 effort\/thinking|same model with higher effort\/thinking)/,
-    /(?:P0\/P1 的 Reviewer 自动路由到 `escalated`|Reviewer for P0\/P1 is automatically routed to `escalated`)/,
-    'Git Custodian',
-    'release-test <id> --hotfix',
-    '/cc-nexs:approve-release <id>',
-    /(?:禁止 `test -> base`|`test -> base`[^\n]*prohibited)/,
-  ]);
-  for (const obsolete of ['完成新编号、占号和 worktree 初始化', 'P3 最终 diff 不满足边界时升级 P2', '机器边界证明后跳过模型 Review']) {
-    if (text.includes(obsolete)) fail(`${path}: obsolete Hotfix contract ${obsolete}`);
-  }
-  const templatePath = join(SRC_NEXS, 'templates', 'hotfix', 'hotfix.md');
-  const template = read(templatePath);
-  const boundScope = template.split('<!-- HOTFIX-SCOPE START -->')[1]?.split('<!-- HOTFIX-SCOPE END -->')[0] || '';
-  mustContain(templatePath, boundScope, ['intended_paths:', 'affected_acs:', 'rollback_owner:', 'rollback_steps:', '| Check |', '命令/Driver']);
-  const approvalPath = join(ROOT, 'packages', 'core', 'commands', 'approve-release.md');
-  mustContain(approvalPath, read(approvalPath), ['--test-exception', '--authorization-evidence', '--environment-evidence', '--rollback-evidence', 'not production deployment', 'manual_required']);
-  for (const name of ['revise-hotfix']) {
-    const commandPath = join(ROOT, 'packages', 'core', 'commands', `${name}.md`);
-    mustContain(commandPath, read(commandPath), [`# /cc-nexs:${name}`, `cc-nexs-cli.mjs ${name}`]);
-  }
-}
-
-function validateMirrorSkill(commandName, commandFile) {
-  const skillPath = join(DIST_NEXS, 'codex-skills', commandName, 'SKILL.md');
-  const text = read(skillPath);
-  mustContain(skillPath, text, [
-    `../../commands/${commandFile}`,
-    'single source of truth',
-    'Document Write Map',
-    'Lean / Hotfix Mode Locks',
-    'all-docs/doc/{id}.{slug}/',
-    'hotfix.md',
-    '.cc-nexs/hotfixes/<key>/',
-    'progress.hotfix_document',
-    'docs/solutions/',
-    'progress.md',
-    'lean',
-    'hotfix',
-  ]);
+  check(join(SRC_NEXS, 'commands/hotfix.md'), [
+    'mode=hotfix', 'hotfix.md', 'init-hotfix', 'hotfix/<key>', '.cc-nexs/hotfixes/<key>/', 'progress.hotfix_document',
+    'doc/<id>.<slug>/bugs/BUG-<key>.md', 'hotfix/<key>/BUG-001.md', 'revise-hotfix', '--authorization-evidence',
+    '--promote-lean', '--test-exception', 'P0/P1 get an independent Review before test', 'P2/P3 are gated by test verification',
+    'review.policy: always', 'HOTFIX-SCOPE', 'start-hotfix', 'HOTFIX_RELEASE_PENDING_HUMAN', 'Git Custodian',
+    'release-test <id> --hotfix', '/cc-nexs:approve-release <id>', /No .test -> base. merge/,
+  ], [/完成新编号、占号和 worktree 初始化|机器边界证明后跳过模型 Review|P3 also requires Review/]);
+  check(join(CORE, 'commands/approve-release.md'), [
+    '--test-exception', '--authorization-evidence', '--environment-evidence', '--rollback-evidence', 'manual_required',
+  ], [/P3 also requires Review/]);
+  check(join(CORE, 'commands/revise-hotfix.md'), ['# /cc-nexs:revise-hotfix', 'cc-nexs-cli.mjs revise-hotfix']);
 }
 
 function validateAllGeneratedMirrors() {
   const commandsRoot = join(DIST_NEXS, 'commands');
-  const codexSkillsRoot = join(DIST_NEXS, 'codex-skills');
-  if (!existsSync(commandsRoot)) {
-    fail(`${commandsRoot}: missing`);
-    return;
-  }
-  for (const fileName of readdirSync(commandsRoot).filter((entry) => entry.endsWith('.md')).sort()) {
-    const commandText = read(join(commandsRoot, fileName));
-    const commandName = extractCommandName(commandText, fileName);
-    const skillName = normalizeSkillName(commandName);
-    const skillPath = join(codexSkillsRoot, skillName, 'SKILL.md');
-    const text = read(skillPath);
-    mustContain(skillPath, text, [
-      `../../commands/${fileName}`,
-      'single source of truth',
-      'Document Write Map',
-      'Lean / Hotfix Mode Locks',
-      'all-docs/doc/{id}.{slug}/',
-      'hotfix.md',
-      '.cc-nexs/hotfixes/<key>/',
-      'progress.hotfix_document',
-      'docs/solutions/',
-      'progress.md',
-    ]);
+  for (const fileName of readdirSync(commandsRoot).filter(entry => entry.endsWith('.md'))) {
+    const command = read(join(commandsRoot, fileName));
+    const skillName = normalizeSkillName(extractCommandName(command, fileName));
+    const markers = [`../../commands/${fileName}`, 'single source of truth', '../../lib/cc-nexs-cli.mjs'];
+    const forbidden = [/Dispatch every requested role|Hotfix accepts passed\/failed only|--manual-required --evidence\s/];
+    if (command.includes('rules/model-discovery.md')) {
+      markers.push('execution=adaptive', 'cc-nexs dispatch', 'dispatch-result', 'independent native subagent');
+    } else {
+      forbidden.push(/model-discovery\.md/);
+    }
+    check(join(DIST_NEXS, 'codex-skills', skillName, 'SKILL.md'), markers, forbidden);
   }
 }
 
@@ -258,11 +187,6 @@ validateInitCommand();
 validateRunCommand();
 validatePlanReview();
 validateHotfixCommand();
-validateMirrorSkill('cc-nexs-init', 'init.md');
-validateMirrorSkill('cc-nexs-run', 'run.md');
-validateMirrorSkill('cc-nexs-hotfix', 'hotfix.md');
-validateMirrorSkill('cc-nexs-revise-hotfix', 'revise-hotfix.md');
-validateMirrorSkill('cc-nexs-release-test', 'release-test.md');
 validateAllGeneratedMirrors();
 
 for (const file of [

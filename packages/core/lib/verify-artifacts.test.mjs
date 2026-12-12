@@ -314,6 +314,8 @@ test('preflight covers the direct-evidence path and records nothing', () => {
     const before = readProgressV2(env.progressFile);
     const healthy = env.verify({ preflightOnly: true, freeBytes: () => 20 * GB });
     assert.equal(healthy.kind, 'local-verification-preflight');
+    assert.equal(healthy.driver, false);
+    assert.deepEqual(healthy.checks, [{ check: 'LV-001', method: 'command', compile: false }]);
     assert.deepEqual(healthy.disk, { min_free_gb: 5, reclaimed: [] });
     assert.throws(() => env.verify({ preflightOnly: true, freeBytes: () => GB }), /blocked by low disk space/);
     assert.deepEqual(readProgressV2(env.progressFile), before);

@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { resolveFeatureProgress } from './approval-command.mjs';
-import { resolveCandidateContext } from './candidate-context.mjs';
-import { assertHotfixCandidatePaths, extractHotfixScope, hotfixScopeBinding, resolveHotfixDocument } from './hotfix-contract.mjs';
-import { extractLocalVerificationChecks } from './local-evidence.mjs';
+import { loadCandidateConfig, resolveCandidateContext } from './candidate-context.mjs';
+import { findProjectConfigRoot } from './config-root.mjs';
+import { assertHotfixCandidatePaths, hotfixScopeBinding } from './hotfix-contract.mjs';
+import { reviewRequirement } from './review-policy.mjs';
+import { transitionMarkdown } from './progress-io.mjs';
 import {
   appendProgressEvent,
   candidateFingerprint,
@@ -13,29 +15,32 @@ import {
   writeProgressV2,
 } from './progress-v2.mjs';
 
+export function boundHotfix(progressFile, progress, timestamp) {
+  const binding = hotfixScopeBinding(dirname(progressFile), progress, { validateChecks: true });
+  const config = loadCandidateConfig(findProjectConfigRoot(dirname(progressFile)));
+  return {
+    severity: binding.severity,
+    related_feature: binding.related_feature,
+    scope_binding: binding,
+    scope_bound_at: timestamp,
+    review_required: reviewRequirement({ mode: 'hotfix', hotfix: binding }, config.mergedReview).required,
+  };
+}
+
 export function startHotfix({ cwd = process.cwd(), featureId, progressPath = null, severity = null, relatedFeature = null, actor = 'orchestrator' } = {}) {
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
   const progress = readProgressV2(progressFile);
   if (progress.mode !== 'hotfix') throw new Error(`[cc-nexs] start-hotfix requires an independently initialized hotfix, found mode ${progress.mode}`);
   if (progress.state !== 'INIT') throw new Error(`[cc-nexs] start-hotfix requires INIT, found ${progress.state}`);
-  const binding = hotfixScopeBinding(dirname(progressFile), progress);
-  if (progress.hotfix_document && !extractLocalVerificationChecks(extractHotfixScope(readFileSync(resolveHotfixDocument(progress, dirname(progressFile)), 'utf8')).raw).length) {
-    throw new Error('[cc-nexs] fill the BUG local verification matrix before binding');
-  }
+  const timestamp = new Date().toISOString();
+  progress.hotfix = boundHotfix(progressFile, progress, timestamp);
+  const binding = progress.hotfix.scope_binding;
   if (severity && String(severity).toUpperCase() !== binding.severity) {
     throw new Error(`[cc-nexs] --level ${severity} does not match hotfix.md severity ${binding.severity}`);
   }
   if (relatedFeature !== null && String(relatedFeature) !== String(binding.related_feature || '')) {
     throw new Error('[cc-nexs] --related does not match hotfix.md related_feature');
   }
-  const timestamp = new Date().toISOString();
-  progress.hotfix = {
-    severity: binding.severity,
-    related_feature: binding.related_feature,
-    scope_binding: binding,
-    scope_bound_at: timestamp,
-    review_required: true,
-  };
   progress.state = 'HOTFIX_IMPLEMENTING';
   progress.revision += 1;
   progress.updated_at = timestamp;
@@ -44,6 +49,8 @@ export function startHotfix({ cwd = process.cwd(), featureId, progressPath = nul
     type: 'hotfix.scope_bound', actor, from: 'INIT', to: 'HOTFIX_IMPLEMENTING', data: binding,
   });
   writeProgressV2(progressFile, progress);
+  const markdown = join(dirname(progressFile), 'progress.md');
+  if (existsSync(markdown)) transitionMarkdown(markdown, { from: 'INIT', to: progress.state, reason: 'Hotfix scope bound' });
   return { kind: 'hotfix-start', feature: progress.feature, state: progress.state, hotfix: progress.hotfix, progressFile };
 }
 
@@ -70,7 +77,7 @@ export function assertHotfixCandidate({ cwd = process.cwd(), featureId, progress
       status: 'passed',
       feature: context.progress.feature,
       source: context.source,
-      review_required: true,
+      review_required: reviewRequirement(context.progress, context.config.mergedReview).required,
       progressFile: context.progressFile,
     };
   } catch (error) {

@@ -48,7 +48,7 @@ export function extractLocalVerificationChecks(scope) {
 // Matrix rows whose Type is lint, type check or compile. These run locally in seconds and
 // fail the test build when skipped, so they are never deferred to test: a failure that
 // already exists on the base is recorded as baseline_failed instead.
-const COMPILE_LEVEL_TYPE = /\b(lint|typecheck|type[ -]check|tsc|compile)\b/i;
+const COMPILE_LEVEL_TYPE = /\b(lint|typecheck|type[ -]check|tsc|compile)\b|编译|編譯|(?:类型|型別|類型)[检檢]查/i;
 
 export function compileLevelChecks(scope) {
   const checks = [];
@@ -63,7 +63,7 @@ export function compileLevelChecks(scope) {
       typeColumn = cells.findIndex((cell) => ['类型', '型別', 'Type'].includes(cell));
       continue;
     }
-    if (typeColumn === -1 || !/^LV-/.test(cells[0])) continue;
+    if (typeColumn === -1 || !cells[0] || /^:?-+:?$/.test(cells[0])) continue;
     if (COMPILE_LEVEL_TYPE.test(cells[typeColumn] || '')) checks.push(cells[0]);
   }
   return checks;

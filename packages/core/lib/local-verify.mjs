@@ -1,13 +1,13 @@
-import { releaseScope } from './release-scope.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 
 import { assertLocalCandidateWorktree, resolveCandidateContext } from './candidate-context.mjs';
-import { assertHotfixCandidatePaths, assertHotfixScopeCurrent, extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs';
-import { assertCompileChecksNotDeferred, compileLevelChecks, extractLocalVerificationChecks, validateLocalEvidence } from './local-evidence.mjs';
-import { assertPlanApprovalCurrent, extractApprovalScope } from './plan-contract.mjs';
+import { resolveCliCommand } from './cli-command.mjs';
+import { assertHotfixCandidatePaths } from './hotfix-contract.mjs';
+import { assertCompileChecksNotDeferred, assertRecordedLocalVerification, compileLevelChecks, extractLocalVerificationChecks, validateLocalEvidence } from './local-evidence.mjs';
+import { releaseScope } from './release-scope.mjs';
 import {
   candidateFingerprint,
   isLocalVerificationReadyStatus,
@@ -53,7 +53,7 @@ export function runLocalVerification({
   freeBytes = freeBytesAt,
 } = {}) {
   const context = resolveCandidateContext({ cwd, featureId, progressPath });
-  releaseScope(context.progress, context.progressFile);
+  const scope = releaseScope(context.progress, context.progressFile);
   if (context.progress.mode === 'hotfix') assertHotfixCandidatePaths(context);
   const allowedStates = context.progress.mode === 'hotfix'
     ? ['HOTFIX_IMPLEMENTING', 'HOTFIX_IMPLEMENTED', 'HOTFIX_FIXING', 'HOTFIX_LOCAL_VERIFYING', 'HOTFIX_LOCAL_REVERIFYING']
@@ -62,7 +62,6 @@ export function runLocalVerification({
     throw new Error(`[cc-nexs] local verification is not valid from ${context.progress.state}`);
   }
   const driver = normalizeDriver(context.config.mergedWorkflow?.local_verify?.driver, context.workspaceRoot);
-  const scope = releaseScope(context.progress, context.progressFile);
   const expectedChecks = extractLocalVerificationChecks(scope);
   const compileChecks = compileLevelChecks(scope);
   const evidencePolicy = { allowTestDefer: ['lean', 'hotfix'].includes(context.progress.mode), expectedChecks };
@@ -103,6 +102,10 @@ export function runLocalVerification({
       kind: 'local-verification-preflight',
       feature: context.progress.feature,
       disk: ensureDiskSpace(context, freeBytes),
+      driver: Boolean(driver),
+      checks: expectedChecks.map(({ check, method }) => ({
+        check, method: method || 'command', compile: compileChecks.includes(check),
+      })),
       progressFile: context.progressFile,
     };
   }
@@ -112,17 +115,17 @@ export function runLocalVerification({
     && context.progress.local_verification?.candidate_fingerprint === fingerprint
     && context.progress.local_verification?.context === verificationContext
   ) {
-    const previous = context.progress.local_verification.attempts?.findLast((item) => (
-      item.fingerprint === fingerprint && isLocalVerificationReadyStatus(item.status)
-      && item.context === verificationContext && item.contract_fingerprint === contractFingerprint
-    ));
-    // Older success records must meet the current contract before they can be reused.
-    let reusable = false;
-    try {
-      validateLocalEvidence(previous?.status, previous?.evidence?.filter((item) => item?.type !== 'p3_boundary' || Object.hasOwn(item, 'result')), evidencePolicy);
-      reusable = true;
-    } catch { /* Rerun the driver or request fresh direct evidence below. */ }
-    if (reusable) return {
+    // Reuse only the authoritative latest attempt. An older success with the
+    // same SHA cannot replace a later result or a changed command contract.
+    let previous = null;
+    const latest = context.progress.local_verification.attempts?.at(-1);
+    if (latest?.context === verificationContext && latest.contract_fingerprint === contractFingerprint) {
+      try {
+        assertCompileChecksNotDeferred(latest.evidence, compileChecks);
+        previous = assertRecordedLocalVerification(context.progress, { source: context.source, fingerprint, expectedChecks });
+      } catch { /* Rerun the driver or request fresh direct evidence below. */ }
+    }
+    if (previous) return {
       kind: 'local-verification',
       feature: context.progress.feature,
       status: previous.status,
@@ -265,14 +268,15 @@ function resolveVerificationContext(progress) {
 }
 
 export function invokeLocalVerifyDriver({ driver, workspaceRoot, payload, attempt = null }) {
-  const run = spawnSync(driver.command, driver.args, {
+  const resolved = resolveCliCommand(driver.command, driver.args, { cwd: workspaceRoot, allowPythonLauncher: true });
+  const run = spawnSync(resolved.command, resolved.args, {
     cwd: workspaceRoot,
     encoding: 'utf8',
     input: `${JSON.stringify(payload)}\n`,
     timeout: driver.timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, CC_NEXS_FEATURE_ID: String(payload.feature.id) },
+    env: { ...process.env, ...resolved.env, CC_NEXS_FEATURE_ID: String(payload.feature.id) },
   });
   if (attempt) saveDriverOutput(attempt, run);
   if (run.error || run.status !== 0) {

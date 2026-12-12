@@ -12,6 +12,14 @@ Load only the current command, the current mode's rule, and the material needed 
 
 Checks cover the approved ACs and affected behavior. Once existing checks pass, expand verification only for new changes, failures, or explicitly identified new risks; after the candidate changes, still update evidence as the mode requires. Output follows `rules/output-discipline.md`, retaining the conclusions the parser needs and all valid findings.
 
+## Controller commands
+
+Use `init-lean <slug> --description "<request>" [--repos api,web]` from the workspace. The controller reserves the number, creates worktrees and writes the initial ledger. Reuse the same slug and ID on retry. Keep the reservation README and marker through `finalize-docs`.
+
+`status <id>` reads the task. `next <id>` persists transitions justified by recorded evidence, stopping at work, missing evidence or an approval. It never runs a role, starts CI or merges. Append `--advance` to `verify-local`, `record-review` or `record-test-verification` to get that route immediately. An interrupted recording resumes with `next`. Use `advance --from ... --to ...` for completed role handoffs without a recorder. Do not edit the ledger.
+
+`dispatch` resolves the preset from explicit configuration or the installed package. With `workflow.delegation: adaptive`, eligible routine planning and authorized implementation can run in the current session under the same permissions and model settings. Delegate when isolation is required or the host cannot enforce them. Set `isolated` to delegate every role. Keep explicit model settings and independent reviewers, Judges and Verifiers.
+
 ## Default Policy
 
 New requirements use `mode=lean`. The complete chain is:
@@ -22,15 +30,15 @@ init -> plan (Planner draft or user --from) -> high/critical: independent plan r
 -> test release/CI -> test verification (one Verifier or a verify.panel)
 -> RELEASE_PENDING_HUMAN (Gateway B) -> configured base merge -> COMPLETE
 ```
-Lean 只维护两份由人工维护的文档：`requirements.md` 和 `plan.md`。high/critical 计划在 Gateway A 之前由独立 Plan Reviewer 对照需求与代码做事实核查，只阻塞能指出出处的 P0/P1；阻塞时 Planner 修订一次并复审，仍未关闭的问题带到 Gateway A 由人决定。low/medium 计划记录绑定哈希的 skipped 审核，由人在 Gateway A 审。Gateway A 要求计划审核绑定到正在批准的精确计划，并要求 `requirements.md` 的每条 AC 都对应任务、本地检查和 test 检查。每个仓库仍然需要独立 worktree、`feature/<id>-<slug>` 分支以及不可变的 candidate ref。Gateway A 绑定 requirements + plan approval scope 的哈希，其中包括 `risk_tier`、`delivery_lane` 和每个仓库的 `test_delivery.<repo>: deploy|local`；Gateway B 绑定本地验证、Review 和 test 验收所共享的精确 fingerprint。`fast-track` 只允许 low/medium；旧计划缺少 lane 时，安全地解释为 standard。
+The Planner owns `requirements.md` and the approval scope in `plan.md`. Each AC needs a task and evidence in LV, TV or both. The plan overall needs both local checks and a real deployed journey. Gateway A binds both documents, risk, lane and `test_delivery.<repo>`. Only low and medium risk can use fast-track. A low/medium plan can record a skipped plan review. High/critical plans need an independent fact check with at most one revision. Take unresolved findings to Gateway A.
 
-集中 Review 使用独立 session，可以选择不同模型，也可以使用相同模型但提高 effort/thinking。Lean 计划只派一个 Planner；对于 high/critical，升级 Plan Reviewer 与后续 Reviewer，不会冷启动第二个 Planner；一个计划无法整体审核与验收时，建议拆成多个 Lean 需求。P0/P1 hotfix 会自动路由到 Reviewer。显式的 feature profile 最终优先。只有 P0/P1 被视为阻塞；修复后最多进行一次 delta closure，如果再失败就转人工。
+Review uses the cumulative candidate diff against the assigned base. A reviewer reporting P0/P1 triggers an independent Judge rerun. A Lean repair can carry the Review if all blocking IDs have passing checks and its delta touches no sensitive paths. A blocked delta requires human intervention.
 
-如果 Gateway B 提出意见，必须按结构分类：补充证据留在门禁；批准范围内的实现修改要经过同一个 feature worktree、本地重验、一次 Gateway B delta Review、新的 test attempt 和回归；需求、AC 或方案边界发生变化时，会使 Gateway A 哈希失效，并返回 Planner。旧 candidate 与 test attempt 仅作为历史保留，不能再授权 base merge。
+At Gateway B, evidence requests leave the candidate intact. Implementation requests require local regression, any required delta Review and a fresh test attempt. New scope or acceptance criteria go back to the Planner and Gateway A.
 
-执行中为关闭已批准 AC 而需要更多路径时，不属于范围变更：记录一条同 AC 修订（`amend-plan`），经独立 Plan Reviewer 审核后继续，不询问人，也不影响 Gateway A 哈希。修订不能新增 AC、跨越非目标、放宽检查，或改变权限、数据、基础设施、公开契约和生产操作；这些仍走 scope 返回 Gateway A。
+For additional paths within an existing AC, use `amend-plan`. An ordinary addition becomes active immediately. Sensitive paths and test integration changes require independent amendment review. This cannot weaken checks or expand approved behavior, permissions or public contracts.
 
-新需求初始化如下：
+New tasks default to automatic test delivery when ready.
 ```yaml
 workflow:
   test_release:
@@ -72,7 +80,7 @@ The automation controller follows `release_order`:
 3. perform a normal non-force push; if another task pushed first, redo the merge on the new tip (up to three times);
 4. fetch again and prove that the remote contains the source/integration SHA;
 5. call release driver start; if CI/CD has not yet completed, return `pending + pipeline` and persist `deploying`;
-6. subsequent `release-test --resume` only polls the same attempt and does not repeat merge/push/pipeline triggering;
+6. subsequent `release-test <id> --resume --wait` polls the same attempt and does not repeat merge/push/pipeline triggering;
 7. record integration, pipeline, deployment, and environment_revision in `delivery.test.attempts[]`.
 
 If any repository fails, retain the evidence already collected and stop. After entering release-blocked, only an explicit `--retry` recovers and creates a new attempt from the latest remote tip; repositories that already contain the candidate are skipped idempotently. While `deploying`, the candidate is frozen: only `--resume` is allowed, and neither retry nor candidate switching is permitted. A resume may report a later pipeline that deploys a test commit containing the integration; that deployment proves the candidate as well.
@@ -85,16 +93,28 @@ scope bind -> implement -> local verify -> independent Review (P0/P1)
 -> exact candidate -> test -> independent black-box verify
 -> HOTFIX_RELEASE_PENDING_HUMAN -> exact candidate -> base
 ```
-The binding scope must include the actual intended_paths and the local command matrix; P0/P1 must additionally include the affected ACs, the rollback owner, and the rollback steps. When no driver is available, real structured evidence from the bound commands may be registered; an environment-only check may be deferred to test, which must close it. P0/P1 are Reviewed before test; P2/P3 are gated by test verification. Keep the existing single delta and failure circuit breaker; do not add fixed rounds.
+The binding scope must include `intended_paths`, local commands and TV rows for the affected user journey. P0/P1 must also include the affected ACs, the rollback owner, and the rollback steps. When no driver is available, real structured evidence from the bound commands may be registered; an environment-only check may be deferred to test, which must close it. P0/P1 are Reviewed before test; P2/P3 are gated by test verification. Keep the existing single delta and failure circuit breaker; do not add fixed rounds.
 
 For an authorized path/tier revision of the same failure, use `revise-hotfix` to rebind on the original key/branch, preserving history and invalidating the current evidence. For genuine contract/schema/permission extensions, use `--promote-lean` to create `<BUGstem>.lean/` next to the BUG, migrate the state, and return to Gateway A without taking a new number. Gateway B evidence comments only supplement documentation; implementation comments require re-verification; merging base from test is forbidden.
 
 After an actual test deployment, if environment capabilities result in `manual_required`, `approve-release --test-exception` may be used on the existing Gateway B under explicit user authorization. The same candidate must already have passing local evidence and an independent Review, and the authorization, environment limitations, and rollback evidence must be recorded; product failures cannot be exempted. Preserve the fact that test did not pass; the exception only authorizes configuring base integration and does not authorize production deployment by default. The final docs candidate submits only this BUG's documentation; machine state remains in the workspace.
 
+## Environment and acceptance evidence
+
+Use `environment <id>` while planning to find available guides, cached branch lag, allowed hosts, driver availability and account setup. A configured reference does not prove the account can log in or has usable credits. Check the data and cleanup path for each journey. Confirm any target change before using `switch-test-target`. After deployment, use `verify-guides <id>` and check the serving revision on all relevant replicas. Verify the actual client to its final result, including SDK decoding and polling when applicable.
+
+`verify-panel <id>` identifies members and checks. The default single Verifier can use disjoint Lean shards. A configured panel uses `verify.strategy: full` by default. With `complementary`, members can take different scenarios with overlap for risky cases. A single failure still requires an independent rerun. Never count a second reading of the same receipt as an independent run.
+
+For single verification supply `record-test-verification <id> --attempt <attempt> --passed --advance` with one `--evidence-json` per check, for example `{"check":"TV-001","result":"passed","proof":"SDK polled to completion and decoded the final result"}`. Include all approved TV IDs and freshly close every deferred check. The summary separates local passes, fresh test observations, prior passes carried from the same scope and target, and user-authorized waivers. At least one deployed journey must actually pass.
+
+For product failures use `--blocked` and report every check. A `not_run` row specifies the reason and either `blocked_by` or `required_input`. On repair, verify the failing paths, dependent checks, smoke and the affected behavior again. Only unaffected prior passes qualify for `carried` with `from_attempt` and `reason`. Use `waived` only with `authorization_evidence`.
+
+If user input is necessary after deployment, preserve the attempt with `--manual-required --evidence-json '{"type":"human_input_required","check":"TV-001","reason":"test login expired","attempted":"reused the signed-in session","required_input":"restore the test login","resume_action":"repeat the SDK journey on the same revision"}'`. Resume that attempt. A real product failure still needs repair.
+
 ## Gates and Stop Conditions
 
 - Lean Gateway A: approves requirements and plan scope.
-- Lean Gateway B: approves the exact fingerprint that has been locally verified, centrally Reviewed, and accepted by test.
+- Lean Gateway B: approves the exact fingerprint that has been locally verified, reviewed when required and accepted in test.
 - Lean Gateway B change request: `evidence` does not change the candidate; `implementation` goes through a bounded delta; `scope` returns to Gateway A.
 - Hotfix Gateway B: approves merging the exact test-verified candidate into base.
 - `TEST_RELEASE_BLOCKED`: test merge/push/driver failure.

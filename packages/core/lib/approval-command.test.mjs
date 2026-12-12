@@ -228,14 +228,15 @@ test('Lean Gateway A requires a plan review bound to the exact plan and full req
   const scope = ['| T-001 | AC-001 |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: medium', '- delivery_lane: fast-track', '- test_delivery.api: deploy'];
 
   writeLeanPlan(fixture.docs, [...scope, '- note: changed after review']);
-  assert.throws(approve, /independent plan review of the current plan/);
+  assert.throws(approve, /recorded disposition for the current plan/);
 
   writeFileSync(join(fixture.docs, 'requirements.md'), '| AC-ID | Then |\n|---|---|\n| AC-001 | works |\n| AC-002 | audited |\n');
   writeLeanPlan(fixture.docs, scope);
   markPlanReviewed(fixture);
-  assert.throws(approve, /does not trace every requirement \(task: AC-002; local check: AC-002; test check: AC-002\)/);
+  assert.throws(approve, /does not trace every requirement \(task: AC-002; local or test check: AC-002\)/);
 
-  writeLeanPlan(fixture.docs, ['| T-001 | AC-001, AC-002 |', '| LV-001 | AC-001, AC-002 |', '| TV-001 | AC-001 |', '| TV-002 | AC-002 |', ...scope.slice(3)]);
+  // A local invariant and client journey use different forms of proof.
+  writeLeanPlan(fixture.docs, ['| T-001 | AC-001, AC-002 |', '| LV-001 | AC-001 |', '| TV-002a | AC-002 |', ...scope.slice(3)]);
   markPlanReviewed(fixture, 'blocked');
   const approved = approveFeatureGate({ cwd: fixture.root, featureId: '20r', gate: 'plan', approver: 'Plan Owner' });
   assert.equal(approved.state, 'PLAN_APPROVED');

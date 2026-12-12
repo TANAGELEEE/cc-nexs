@@ -64,3 +64,34 @@ test('heavy runs the command in a slot, passes its exit status through, and free
     assert.deepEqual(readdirSync(join(root, '.cc-nexs', 'runtime', 'heavy')), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('Windows heavy accepts explicit native paths and Python UTF-8 shims without a shell', t => {
+  const root = workspace();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'Program Files');
+  mkdirSync(bin);
+  const exe = join(bin, 'python.exe');
+  const shim = join(root, 'python.cmd');
+  const cmd = join(root, 'cmd.exe');
+  writeFileSync(exe, '');
+  writeFileSync(cmd, '');
+  writeFileSync(shim, '@echo off\r\nsetlocal\r\nset "PYTHONUTF8=1"\r\n"' + exe + '" -X utf8 %*\r\n');
+  const args = ['-c', 'print("a & b | c")', 'x y'];
+  const run = (program, expected, expectedArgs, utf8) => runHeavy({
+    cwd: root, command: [program, ...args], env: { Path: '"' + root + '";' + bin }, platform: 'win32',
+    spawn(command, argv, options) {
+      assert.equal(command, expected);
+      assert.deepEqual(argv, expectedArgs);
+      assert.equal(options.shell, undefined);
+      assert.equal(options.env.PYTHONUTF8, utf8);
+      return { status: 0 };
+    },
+  });
+  run('cmd.exe', cmd, args);
+  run(exe, exe, args);
+  run('python', exe, ['-X', 'utf8', ...args], '1');
+  run('python.cmd', exe, ['-X', 'utf8', ...args], '1');
+  writeFileSync(shim, 'call setup.cmd\r\n"' + exe + '" %*\r\n');
+  assert.throws(() => run('python'), /unsupported batch launcher/);
+  assert.deepEqual(readdirSync(join(root, '.cc-nexs', 'runtime', 'heavy')), []);
+});

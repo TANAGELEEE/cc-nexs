@@ -83,6 +83,11 @@ test('test-account reports readiness without values and hands them only to a chi
     const ran = testAccount({ cwd: root, env: { QA_USER: 'qa@test', QA_PASS: 'pw' }, command: ['node', 'login.mjs'], spawn });
     assert.deepEqual(seen, { command: 'node', args: ['login.mjs'], user: 'qa@test', password: 'pw' });
     assert.equal(ran.ran, 'node');
+    const python = join(root, 'python.exe');
+    writeFileSync(join(root, 'python.cmd'), '@echo off\r\nset "PYTHONUTF8=1"\r\n"' + python + '" -X utf8 %*\r\n');
+    testAccount({ cwd: root, env: { Path: root, QA_USER: 'qa@test', QA_PASS: 'pw' }, platform: 'win32',
+      command: ['python.cmd', 'test login & read.py'], spawn });
+    assert.deepEqual(seen, { command: python, args: ['-X', 'utf8', 'test login & read.py'], user: 'qa@test', password: 'pw' });
     assert.throws(() => testAccount({ cwd: root, env: { QA_USER: 'qa@test', QA_PASS: 'pw' }, command: ['node'], spawn: () => ({ status: 3 }) }), /exited with 3/);
   } finally {
     rmSync(root, { recursive: true, force: true });

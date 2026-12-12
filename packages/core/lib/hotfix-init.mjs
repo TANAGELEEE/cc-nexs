@@ -1,20 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-import { findWorkspaceRoot } from './candidate-context.mjs';
+import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
 import { loadWorkspaceConfig } from './config-loader.mjs';
 import { cleanupMergedWorktree, createWorkspaceWorktrees } from './git-custodian.mjs';
 import { resolveHotfixDocument } from './hotfix-contract.mjs';
 import { createProgressV2, readProgressV2, recordRepositoryAssignments, writeProgressV2 } from './progress-v2.mjs';
-
-export function hotfixTemplates(mode = 'hotfix') {
-  const root = process.env.CC_NEXS_PLUGIN_ROOT || process.env.CLAUDE_PLUGIN_ROOT || process.env.CODEX_PLUGIN_ROOT || process.env.PLUGIN_ROOT;
-  const paths = [root && join(root, 'templates', mode), fileURLToPath(new URL(`../templates/${mode}`, import.meta.url)), fileURLToPath(new URL(`../../preset-standard/templates/${mode}`, import.meta.url))].filter(Boolean);
-  const found = paths.find((path) => existsSync(path));
-  if (!found) throw new Error(`[cc-nexs] ${mode} templates not found`);
-  return found;
-}
+import { fillTaskTemplate, taskTemplates } from './task-templates.mjs';
+import { transitionMarkdown } from './progress-io.mjs';
 
 export function initializeHotfix({ cwd = process.cwd(), slug, description, bugKey = null, relatedFeature = null, repositoryIds = [], bugFile = null } = {}) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(slug || '')) throw new Error('[cc-nexs] Hotfix slug must be lowercase letters, digits, and hyphens');
@@ -36,10 +29,11 @@ export function initializeHotfix({ cwd = process.cwd(), slug, description, bugKe
     return { kind: 'hotfix-init', feature: progress.feature, progressFile, document, resumed: true };
   }
   if (existsSync(stateDir)) throw new Error('[cc-nexs] incomplete Hotfix initialization; inspect the existing state directory before retrying');
-  const templateRoot = hotfixTemplates();
-  const template = readFileSync(join(templateRoot, 'hotfix.md'), 'utf8');
-  const config = readFileSync(join(templateRoot, 'config.json'), 'utf8');
-  const markdown = readFileSync(join(templateRoot, 'progress.md'), 'utf8').replaceAll('{编号}', key).replaceAll('{需求短名}', slug);
+  const settings = loadCandidateConfig(root);
+  const read = taskTemplates(settings, 'hotfix');
+  const template = fillTaskTemplate(read('hotfix.md'), key, slug);
+  const config = read('config.json');
+  const markdown = fillTaskTemplate(read('progress.md'), key, slug);
   const selected = [...new Set([workspace.docs_repository, ...repositoryIds])];
   mkdirSync(dirname(stateDir), { recursive: true });
   mkdirSync(stateDir);
@@ -59,13 +53,15 @@ export function initializeHotfix({ cwd = process.cwd(), slug, description, bugKe
     const document = resolveHotfixDocument({ hotfix_document: { repository: workspace.docs_repository, path: documentPath }, repositories: { [workspace.docs_repository]: { worktree: relative(root, docs.worktree) } } }, stateDir);
     if (existsSync(document)) throw new Error('[cc-nexs] BUG document already exists; resume its recorded task instead');
     mkdirSync(dirname(document), { recursive: true });
-    const body = template.replaceAll('{编号}', key).replaceAll('{需求短名}', slug)
-      .replace('- 现象：', `- 现象：${description.trim()}`).replace('related_feature: -', `related_feature: ${relatedFeature || '-'}`);
+    const body = template
+      .replace('related_feature: -', `related_feature: ${relatedFeature || '-'}`)
+      .replace(/^- (?:现象：|現象：|Symptom:)/m, label => `${label} ${description.trim().replace(/\r?\n/g, '\n  ')}`);
     writeFileSync(document, body, { flag: 'wx' });
     createdDocument = { path: document, body };
     writeFileSync(join(stateDir, 'config.json'), config);
     writeFileSync(join(stateDir, 'progress.md'), markdown);
-    const progress = createProgressV2({ featureId: key, featureSlug: slug, preset: 'preset-standard', mode: 'hotfix' });
+    transitionMarkdown(join(stateDir, 'progress.md'), { from: '(init)', to: 'INIT', reason: 'init-hotfix' });
+    const progress = createProgressV2({ featureId: key, featureSlug: slug, preset: settings.preset?.name || 'preset-standard', mode: 'hotfix' });
     progress.hotfix_document = { repository: workspace.docs_repository, path: documentPath };
     const preparedFile = join(stateDir, 'progress.initializing.json');
     writeProgressV2(preparedFile, progress);

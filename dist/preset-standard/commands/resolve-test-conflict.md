@@ -13,6 +13,4 @@ Run `node <plugin-root>/lib/cc-nexs-cli.mjs resolve-test-conflict <feature-id>` 
 
 The controller refuses before any push when the conflict attempt was invalidated or belongs to a previous candidate; run `release-test` to integrate the current candidate instead. If the test branch advances while the conflict is being resolved, nothing is pushed: the attempt is retired, the resolution is recorded with Git rerere, and the next `release-test` (not `--resume`) integrates the new tip. Recorded resolutions are replayed into the new conflict worktree but still require the Developer to review and stage them. Conflict worktrees are reclaimed once their attempt is resolved, superseded, or the feature reaches base release. A missing driver is a configuration blocker, not a product test failure.
 
-## Model dispatch preview
-
-Before any role dispatch, follow `<plugin-root>/rules/model-discovery.md` and resolve models with `cc-nexs dispatch <id> --role <role> --reason "<task>"`: show its preview when it prints one, start immediately without waiting for a reply, and record the actual result with `dispatch-result`. Apply real user corrections before start or to the next batch; never restart a running role merely to change models. This applies to the current runtime, including Claude-native single-step commands. Commands that do not dispatch roles need no model discovery.
+Follow `rules/model-discovery.md` for role assignments. Use `cc-nexs dispatch <id> --role <role> --reason "<task>"`. Continue on the advisory preview and record real outcomes with `dispatch-result`.

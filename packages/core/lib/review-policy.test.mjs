@@ -53,3 +53,11 @@ test('an unrequired Review is refused unless the task is already in a Review sta
   assert.equal(isAllowedTransition({ mode: 'lean', from: 'LOCAL_REVERIFYING', to: 'REVIEW_CLOSURE', next: 'CANDIDATE_READY', reviewRequired: false }), false);
   assert.equal(isAllowedTransition({ mode: 'lean', from: 'LOCAL_VERIFYING', to: 'CANDIDATE_READY', next: 'CANDIDATE_READY', reviewRequired: false }), true);
 });
+
+test('legacy candidates include earlier recorded paths until a full diff replaces the path list', () => {
+  const progress = lean('medium', { web: ['src/page.js'] });
+  progress.events = [{ type: 'repository.candidate_prepared', data: { repository: 'web', paths: ['src/lib/auth/member.js'] } }];
+  assert.equal(reviewRequirement(progress).required, true);
+  progress.repositories.web.candidate.paths_base = 'a'.repeat(40);
+  assert.equal(reviewRequirement(progress).required, false);
+});

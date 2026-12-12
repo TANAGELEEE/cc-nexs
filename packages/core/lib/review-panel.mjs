@@ -17,9 +17,12 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { bundledPresetRoot } from './config-root.mjs';
+import { resolveCliCommand } from './cli-command.mjs';
+export { resolveCliCommand } from './cli-command.mjs';
 import { resolveCandidateContext } from './candidate-context.mjs';
 import { candidateFingerprint } from './progress-v2.mjs';
 import { assertReviewRequired } from './review-policy.mjs';
@@ -257,35 +260,6 @@ export function readReviewerResult({ workspaceRoot, featureId, round, reviewerId
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-// Windows cannot spawn a bare `codex` or `pi`: npm installs them as `.cmd` shims, and
-// Node runs a `.cmd` only through a shell, which would re-parse the prompt argument.
-// Find the command on PATH and launch what the shim launches, without a shell: an
-// `.exe` directly, an npm/pnpm shim's script with this Node.
-export function resolveCliCommand(executable, args, { platform = process.platform, env = process.env } = {}) {
-  if (platform !== 'win32') return { command: executable, args };
-  const pathValue = env.PATH ?? env.Path ?? '';
-  const extensions = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((ext) => ext.toLowerCase());
-  for (const dir of pathValue.split(delimiter).filter(Boolean)) {
-    for (const ext of extensions) {
-      const file = join(dir, `${executable}${ext}`);
-      if (!existsSync(file)) continue;
-      if (ext === '.exe' || ext === '.com') return { command: file, args };
-      if (ext !== '.cmd' && ext !== '.bat') continue;
-      const target = shimTarget(readFileSync(file, 'utf8'), dir);
-      if (!target) throw new Error(`[cc-nexs] ${file} is not an npm or pnpm shim; put ${executable}.exe on PATH or use a native reviewer`);
-      return /\.[cm]?js$/i.test(target) ? { command: process.execPath, args: [target, ...args] } : { command: target, args };
-    }
-  }
-  throw new Error(`[cc-nexs] ${executable} was not found on PATH`);
-}
-
-// The last quoted %dp0%-relative path before `%*` in the shim is the program it runs.
-function shimTarget(shim, dir) {
-  const matches = [...shim.matchAll(/"%~?dp0%?\\?([^"%]+)"\s+%\*/gi)];
-  const relative = matches.at(-1)?.[1];
-  return relative ? join(dir, ...relative.split(/[\\/]/).filter(Boolean)) : null;
-}
-
 // Runs one CLI reviewer in the workspace and stores its findings. A reviewer that
 // changed any candidate worktree is discarded: its findings no longer describe the
 // candidate, and the change has to be looked at by a person.
@@ -346,7 +320,8 @@ export function reviewPanelStatus({ cwd = process.cwd(), featureId, progressPath
   const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime });
   const reviewRound = round(roundName);
   const role = context.progress.mode === 'hotfix' ? 'hotfix-reviewer' : 'lean-reviewer';
-  const roleFile = join(PLUGIN_ROOT, 'agents', `${role}.md`);
+  const roleFile = [context.config.presetRoot, bundledPresetRoot(), PLUGIN_ROOT]
+    .filter(Boolean).map(root => join(root, 'agents', `${role}.md`)).find(existsSync);
   return {
     kind: 'review-panel',
     feature: context.progress.feature,
@@ -354,7 +329,7 @@ export function reviewPanelStatus({ cwd = process.cwd(), featureId, progressPath
     round: reviewRound,
     role,
     brief_inputs: {
-      role_file: existsSync(roleFile) ? roleFile : null,
+      role_file: roleFile || null,
       rules_file: join(PLUGIN_ROOT, 'rules', 'review-findings.md'),
       skills: reviewSkills(context.config.mergedReview, context.workspaceRoot),
       brief_file: join(taskFilesDir(context.workspaceRoot, featureKey), 'review', reviewRound, 'brief.md'),

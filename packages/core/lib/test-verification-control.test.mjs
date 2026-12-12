@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verificationCoverage } from './verification-evidence.mjs';
 import test from 'node:test';
 import { assertCompleteFailureRecord, assertVerificationBlocker, verificationResultState } from './test-verification-control.mjs';
 
@@ -6,6 +7,8 @@ test('unfinished verification cannot masquerade as a human-input blocker', () =>
   assert.throws(() => assertVerificationBlocker('manual_required', ['not tested yet']), /unfinished automated verification must continue/);
   const blocker = { type: 'human_input_required', check: 'authorized-tools-list', reason: 'test account lacks permission', attempted: 'existing authenticated test session returned 403', required_input: 'grant the test account the required role', resume_action: 'repeat tools/list against the same deployed revision' };
   assert.doesNotThrow(() => assertVerificationBlocker('manual_required', [blocker]));
+  assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, result: 'passed' }]), /only be not_run/);
+  assert.throws(() => assertVerificationBlocker('manual_required', [blocker, failed('TV-002')]), /product failure/);
   for (const field of ['check', 'reason', 'attempted', 'required_input', 'resume_action']) assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, [field]: '' }]), /manual_required needs/);
   assert.doesNotThrow(() => assertVerificationBlocker('passed', ['real evidence']));
 });
@@ -49,8 +52,62 @@ test('a blocked verification must report every check before the repair round', (
   ], ['TV-001', 'TV-002', 'TV-003', 'TV-004', 'TV-005', 'LV-007']));
   assert.throws(() => assertCompleteFailureRecord([failed('TV-001')], ['TV-001', 'TV-002', 'LV-007']), /must report every check.*missing: TV-002, LV-007/);
   assert.throws(() => assertCompleteFailureRecord([passed('TV-001')], ['TV-001']), /at least one failed check/);
-  assert.throws(() => assertCompleteFailureRecord([failed('TV-001'), { check: 'TV-002', result: 'partial', proof: 'half' }], ['TV-001', 'TV-002']), /result must be passed, failed, not_run, or waived, found partial/);
+  assert.throws(() => assertCompleteFailureRecord([failed('TV-001'), { check: 'TV-002', result: 'partial', proof: 'half' }], ['TV-001', 'TV-002']), /result must be passed, failed, not_run, waived, or carried, found partial/);
   assert.throws(() => assertCompleteFailureRecord([failed('TV-001'), { check: 'TV-002', result: 'not_run', reason: 'later' }], ['TV-001', 'TV-002']), /not_run needs reason and blocked_by/);
   assert.throws(() => assertCompleteFailureRecord([failed('TV-001'), { check: 'TV-002', result: 'not_run', reason: 'x', blocked_by: 'TV-009' }], ['TV-001', 'TV-002']), /blocked_by TV-009 names no failed check/);
   assert.throws(() => assertCompleteFailureRecord([failed('TV-001'), { check: 'TV-002', result: 'waived', proof: 'x' }], ['TV-001', 'TV-002']), /waived needs the user's authorization_evidence/);
+});
+
+test('a single acceptance needs fresh proof, full coverage and separately attributed exceptions', () => {
+  const scope = '| LV-001 | AC-001 |\n| TV-001 | AC-002 |\n| TV-002 | AC-002 |';
+  const progress = { mode: 'lean', local_verification: { attempts: [{ evidence: [passed('LV-001')] }] } };
+  const check = (decisions, deferred = []) => verificationCoverage({
+    progress, scope, requiredChecks: ['TV-001', 'TV-002', ...deferred], deferred, decisions, status: 'passed',
+  });
+  const waived = (id) => ({ check: id, result: 'waived', authorization_evidence: 'owner approved skipping this variant' });
+  const run = passed('TV-001');
+  assert.deepEqual(check([run, waived('TV-002')]), { local: ['LV-001'], tested: ['TV-001'], waived: ['TV-002'], carried: [] });
+  assert.throws(() => check(['passed']), /structured evidence/);
+  assert.throws(() => check([run, passed('TV-002'), passed('LV-001')]), /local check/);
+  assert.throws(() => check([run, { ...passed('TV-002'), proof: '引用本地验证 LV-001' }]), /fresh environment observation/);
+  assert.throws(() => check([run]), /missing test verification checks: TV-002/);
+  assert.throws(() => check([run, run]), /duplicate/);
+  assert.throws(() => check([run, failed('TV-002')]), /cannot pass/);
+  assert.throws(() => check([run, { ...passed('TV-002'), proof: '' }]), /needs proof/);
+  assert.throws(() => check([run, { ...passed('TV-002'), method: 'local' }]), /fresh environment observation/);
+  assert.throws(() => check([run, { ...passed('TV-002'), proof: 'N\/A-by-inspection: LV-001' }]), /fresh environment observation/);
+  assert.throws(() => check([run, { ...waived('TV-002'), authorization_evidence: '' }]), /authorization_evidence/);
+  assert.throws(() => check([waived('TV-001'), waived('TV-002'), passed('extra')]), /fresh environment check/);
+  assert.throws(() => check([run, passed('TV-002'), waived('LV-002')], ['LV-002']), /deferred checks require fresh/);
+  progress.local_verification.attempts[0].evidence[0].result = 'baseline_failed';
+  assert.throws(() => check([run, passed('TV-002')]), /local-only ACs.*AC-001/);
+});
+
+test('repair carries only an actual previous pass for an unchanged scope and target', () => {
+  const previous = {
+    id: 'test-release-1', environment: 'test', environment_revision: { web: 'rev1' }, target: null,
+    verification: { result: 'blocked', scope_sha256: 'binding', evidence: [failed('TV-001'), passed('TV-002')] },
+  };
+  const current = { id: 'test-release-2', environment: 'test', target: null };
+  const progress = { mode: 'lean', gates: { plan: { binding: { combined_sha256: 'binding' } } }, delivery: { test: { attempts: [previous, current] } } };
+  const carried = { check: 'TV-002', result: 'carried', from_attempt: previous.id, reason: 'repair affects only upload' };
+  const verify = () => verificationCoverage({
+    progress, scope: '| TV-001 | AC-001 |\n| TV-002 | AC-002 |', status: 'passed', requiredChecks: ['TV-001', 'TV-002'],
+    deferred: [], decisions: [passed('TV-001'), carried],
+  });
+  assert.deepEqual(verify().carried, ['TV-002']);
+  current.environment = 'test02';
+  assert.throws(verify, /same scope and test target/);
+  current.environment = 'test';
+  previous.invalidated_at = 'now';
+  assert.throws(verify, /previous valid verification/);
+  delete previous.invalidated_at;
+  previous.verification.scope_sha256 = 'other';
+  assert.throws(verify, /previous valid verification/);
+  previous.verification.scope_sha256 = 'binding';
+  previous.verification.result = 'manual_required';
+  assert.throws(verify, /previous valid verification/);
+  previous.verification.result = 'blocked';
+  previous.verification.evidence.push({ ...failed('TV-002'), type: 'panel_result' });
+  assert.throws(verify, /previous valid verification/);
 });

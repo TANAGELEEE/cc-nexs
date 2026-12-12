@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 
 import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
+import { resolveCliCommand } from './cli-command.mjs';
 import { inspectEgoLite, inspectPiBrowserCapability } from './pi-browser-provider.mjs';
 
 const VAR = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -115,7 +116,7 @@ export function browserProviderStatus({ cwd = process.cwd(), runtime, execFile =
   return { kind: 'browser-provider', ...resolveBrowserProvider({ runtime, browser: release.browser || {}, execFile, projectRoot: workspaceRoot }) };
 }
 
-export function testAccount({ cwd = process.cwd(), command = [], env = process.env, execFile = execFileSync, spawn = spawnSync } = {}) {
+export function testAccount({ cwd = process.cwd(), command = [], env = process.env, platform = process.platform, execFile = execFileSync, spawn = spawnSync } = {}) {
   const { workspaceRoot, release } = workspaceRelease(cwd);
   if (!release.credential_ref) {
     return { kind: 'test-account', configured: false, ready: false, source: null, message: 'release.test.credential_ref is not configured; reuse a signed-in browser session or ask the human to sign in' };
@@ -126,9 +127,10 @@ export function testAccount({ cwd = process.cwd(), command = [], env = process.e
     return { kind: 'test-account', configured: true, ready, source: credential.source, user: credential.user ? 'present' : 'missing', password: credential.password ? 'present' : 'missing' };
   }
   if (!ready) throw new Error(`[cc-nexs] test account from ${credential.source} is incomplete; nothing was run`);
-  const result = spawn(command[0], command.slice(1), {
-    stdio: 'inherit',
-    env: { ...env, CC_NEXS_TEST_USER: credential.user, CC_NEXS_TEST_PASSWORD: credential.password },
+  const resolved = resolveCliCommand(command[0], command.slice(1), { platform, env, cwd, allowPythonLauncher: true });
+  const result = spawn(resolved.command, resolved.args, {
+    cwd, stdio: 'inherit',
+    env: { ...env, ...resolved.env, CC_NEXS_TEST_USER: credential.user, CC_NEXS_TEST_PASSWORD: credential.password },
   });
   if (result.error) throw new Error(`[cc-nexs] could not run ${command[0]}: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`[cc-nexs] ${command[0]} exited with ${result.status ?? result.signal}`);

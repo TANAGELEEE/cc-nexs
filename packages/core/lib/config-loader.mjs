@@ -12,6 +12,7 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname, extname, sep } from 'node:path';
+import { bundledPresetRoot } from './config-root.mjs';
 import { validateModelRoutingConfig, withoutShadowedEffort } from './model-routing.mjs';
 
 function parseScalar(s) {
@@ -287,12 +288,16 @@ export function loadConfig({ projectRoot = process.cwd(), presetRoot = null } = 
     readStructured(resolve(projectRoot, 'cc-nexs.config.json')) ||
     {};
 
-  // Resolve preset path: explicit param > config.preset_path > config.preset (well-known name)
+  // Explicit configuration wins over the bundled fallback.
+  let bundled = false;
   if (!presetRoot) {
     if (project.preset_path) {
       presetRoot = resolve(projectRoot, project.preset_path);
     } else if (project.preset && process.env.CC_NEXS_PRESETS_DIR) {
       presetRoot = resolve(process.env.CC_NEXS_PRESETS_DIR, project.preset);
+    } else {
+      presetRoot = bundledPresetRoot();
+      bundled = true;
     }
   }
 
@@ -303,6 +308,9 @@ export function loadConfig({ projectRoot = process.cwd(), presetRoot = null } = 
     preset = readStructured(yml) || readStructured(json);
     if (!preset) {
       throw new Error(`[cc-nexs] preset.yml not found under ${presetRoot}`);
+    }
+    if (bundled && project.preset && project.preset !== preset.name) {
+      throw new Error(`[cc-nexs] configured preset ${project.preset} differs from the installed preset ${preset.name}; set preset_path or CC_NEXS_PRESETS_DIR`);
     }
   }
 

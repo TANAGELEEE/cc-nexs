@@ -2,7 +2,7 @@
 description: "Run the fast Lean/Hotfix pre-deployment checks and bind evidence to exact candidate commits."
 disable-model-invocation: true
 allowed-tools: "Read, Bash, mcp__chrome-devtools__*"
-argument-hint: "[feature_id] [--preflight|--passed|--failed|--deferred-to-test] [--evidence-json <json>]..."
+argument-hint: "[feature_id] [--preflight|--passed|--failed|--deferred-to-test] [--advance] [--evidence-json <json>]..."
 ---
 
 # /cc-nexs:verify-local
@@ -10,8 +10,10 @@ argument-hint: "[feature_id] [--preflight|--passed|--failed|--deferred-to-test] 
 Resolve the packaged CLI and run:
 
 ```text
-node <plugin-root>/lib/cc-nexs-cli.mjs verify-local <feature-id>
+node <plugin-root>/lib/cc-nexs-cli.mjs verify-local <feature-id> [--advance]
 ```
+
+Use `--advance` in a run to get the next action with the result. Omit it for a standalone check or `--preflight`.
 
 Local verification is a fast check before deployment; acceptance in the test environment remains the main gate. The bound matrix should stay small:
 
@@ -26,7 +28,7 @@ When the project configures `workflow.local_verify.driver`, the driver receives 
 {"status":"passed","evidence":[{"check":"api-smoke","result":"passed","command":"./scripts/api-smoke.sh","exit_code":0,"proof":"smoke passed"}]}
 ```
 
-When a Lean candidate cannot start or reach required shared infrastructure locally, all executable checks still run and the unavailable checks may be deferred explicitly:
+When a Lean or Hotfix candidate cannot start or reach required shared infrastructure locally, all executable checks still run and the unavailable checks may be deferred explicitly:
 
 ```json
 {
@@ -56,7 +58,7 @@ Without a driver, run `verify-local <feature-id> --preflight` before the matrix 
 
 ## Direct evidence
 
-If no driver is configured, Lean and Hotfix can use direct evidence without creating a project-level script. The parent runs Lean plan-approved commands or Hotfix scope-bound commands in the exact candidate worktrees and records their real results. For example, the following Lean-only deferral must use the actual commands from the approved matrix:
+If no driver is configured, Lean and Hotfix can use direct evidence without creating a project-level script. The parent runs Lean plan-approved commands or Hotfix scope-bound commands in the exact candidate worktrees and records their real results. For example, the following deferral must use the actual commands from the approved matrix:
 
 ```text
 node <plugin-root>/lib/cc-nexs-cli.mjs verify-local <feature-id> --deferred-to-test \
@@ -70,7 +72,7 @@ A matrix command that starts with `browser:` is a browser check, written as `bro
 {"check":"LV-002","result":"passed","method":"browser","command":"browser: pnpm dev @ /settings","proof":"footer stays above the fold at 375px"}
 ```
 
-A browser row cannot pass as a command row or the reverse, and a passing result still needs one executed command. A configured driver must return this evidence for browser rows itself. When the page needs a backend change that is not deployed, or the parent has no browser provider or login, Lean records `deferred_to_test`; Hotfix rebinds the row with `revise-hotfix`.
+A browser row cannot pass as a command row or the reverse, and a passing result still needs one executed command. A configured driver must return this evidence for browser rows itself. When the page needs a backend change that is not deployed, or the parent has no browser provider or login, record `deferred_to_test` with the observed limitation and the check to perform after deployment.
 
 Use `--failed` with an actually executed nonzero command when a compile, unit, or lint check fails. A browser check that shows the wrong behavior is `failed` with the same `method`, `command`, and `proof` fields. A failed item requires `check`, the exact `command`, a nonzero integer `exit_code`, and non-empty `proof`; it routes back to the appropriate repair state instead of advancing or reusing stale success.
 
@@ -80,4 +82,6 @@ A check that fails the same way on the candidate's merge-base is recorded with `
 --evidence-json '{"check":"typecheck","result":"baseline_failed","command":"tsc --noEmit","exit_code":2,"proof":"467 errors, none in changed files","repository":"web","baseline_commit":"<merge-base sha>","baseline_exit_code":2,"baseline_proof":"the same 467 errors on the merge-base"}'
 ```
 
-A passing or deferred fallback requires at least one actually executed passed command with `check`, `command`, `exit_code=0`, and `proof`; it is rejected when a driver exists, so it cannot silently bypass the project contract. `deferred_to_test` is Lean-only. It requires at least one structured deferred item, allows only `passed|deferred_to_test`, rejects duplicate checks, is cached for the exact fingerprint, and advances to test delivery without redispatching a Developer. A real compile/unit/lint failure is always `failed`; it cannot be relabeled as an environment limitation. A matrix row typed `lint`, `typecheck` or `compile` is never deferred: the controller refuses it, because a skipped type check fails the test build a CI round later. Errors that already exist on the merge-base are recorded as `baseline_failed`. Every deferred `check` must later be closed by exact structured passing test evidence. Hotfix uses `--passed` or `--failed` for direct evidence and never defers checks. Both driver and direct evidence must match the bound matrix: unique `Check` IDs, exact `command`, integer `exit_code` for command rows, nonempty `proof`, and coverage of every required check. Hotfix candidate paths must remain within the bound `intended_paths`. P0/P1 then get an independent Review before test; P2/P3 go straight to test (`cc-nexs status` prints which). Line counts are not behavioral proof.
+For both modes a passing or deferred result needs at least one passed command and complete coverage of the exact matrix with unique check IDs. Include `baseline_failed` where proved. Use `deferred_to_test` only with a specific reason and `test_action` for every unavailable check. Lint, typecheck and compile must run locally. Every deferred ID needs fresh passing test evidence before release. Do not defer a defect or count it as a baseline failure without comparison.
+
+Respect Hotfix `intended_paths`. Follow the controller's Review decision before test. It accounts for P0/P1 and project overrides. A file or line count cannot prove behavior.

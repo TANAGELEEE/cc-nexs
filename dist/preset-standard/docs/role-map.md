@@ -8,17 +8,17 @@ cc-nexs selects one of two role sets based on `config.json.mode`:
 
 | Dimension | Lean Planner | Lean Plan Reviewer | Lean Developer | Lean Reviewer | Lean Verifier |
 |---|---|---|---|---|---|
-| Session | Independent | Independent, no Planner context | Independent per parallel task | Independent full Review / independent delta closure | Independent black-box test |
+| Session | Adaptive when eligible | Independent, no Planner context | Adaptive when eligible, isolated for parallel work | Independent full Review / independent delta closure | Independent black-box test |
 | Reads | Requirements, source, `docs/solutions/` | Requirements, plan, source, `docs/solutions/` | Approved plan, assigned paths | Approved scope, base...candidate diff, local evidence | Requirements, acceptance matrix, deployed environment |
 | Writes | `requirements.md`, `plan.md` approval scope | `plan.md` plan review section | Code/tests within the plan-approved paths | `plan.md` Review section | `plan.md` Test section |
 | Forbidden | Code, Git, progress | Requirements, approval scope, code, Git, progress | Approval scope, Git, progress | Code, Git, progress | Source code, Git, progress |
 | Model | Configurable per profile | May be a different model, or the same model with higher effort/thinking | Configurable per profile | May be a different model, or the same model with higher effort/thinking | Configurable per profile |
 
-Runtime mapping: Claude Code uses independent Claude subagents; Codex uses an independent native agent; Pi runs each role as an isolated Pi process through `cc_nexs_dispatch`. An explicit high/critical risk can upgrade the Planner before the first dispatch; a high risk discovered during planning upgrades the Plan Reviewer and the subsequent Reviewer without adding a second Planner. Hotfix P0/P1 automatically upgrades the Reviewer; the feature profile ultimately takes precedence.
+`dispatch` resolves the runtime, model and effort. Only `execution=adaptive` permits routine planning or approved implementation in the host session, with identical permissions and executor settings. Use `workflow.delegation: isolated` to delegate all work. Delegated roles use Claude subagents, Codex native agents or Pi child processes through `cc_nexs_dispatch`. An explicit high/critical risk can upgrade the Planner before the first dispatch; a high risk discovered during planning upgrades the Plan Reviewer and the subsequent Reviewer without adding a second Planner. Hotfix P0/P1 automatically upgrades the Reviewer; the feature profile ultimately takes precedence.
 
-The plan review happens before Gateway A for high/critical plans: the Plan Reviewer fact-checks the plan against the requirements and the code, and blocks only P0/P1 issues it can cite. A blocked plan gets one Planner revision and one re-review; findings still open after that go to Gateway A for the human to decide. A low/medium plan records a skipped review and the human reviews it at Gateway A; with `--from`, the user wrote the plan and the Planner only normalizes it. Gateway A also refuses a plan whose acceptance criteria do not each trace to a task, a local check, and a test check.
+The plan review happens before Gateway A for high/critical plans: the Plan Reviewer fact-checks the plan against the requirements and the code, and blocks only P0/P1 issues it can cite. A blocked plan gets one Planner revision and one re-review; findings still open after that go to Gateway A for the human to decide. A low/medium plan records a skipped review and the human reviews it at Gateway A; with `--from`, the user wrote the plan and the Planner only normalizes it. Each criterion needs a task and an LV or TV check. The whole plan must include local and deployed checks.
 
-Lean's full code Review happens only once: it examines the accumulated diff of all repos, the approval boundary, local evidence, and risks, and lists all P0/P1 at once. After fixes the Review carries to the repaired candidate when every blocking finding has a passing check of its id and no sensitive path changed; otherwise there is at most one delta closure; if blocked again, the case is escalated to a human rather than consuming more tokens. P2/P3 are recorded but do not block.
+When required, Lean's consolidated code Review examines the accumulated diff of all repos, the approval boundary, local evidence, and risks, and lists all P0/P1 at once. After fixes the Review carries to the repaired candidate when every blocking finding has a passing check of its id and no sensitive path changed; otherwise there is at most one delta closure; if blocked again, the case is escalated to a human rather than consuming more tokens. P2/P3 are recorded but do not block.
 
 ## Hotfix mini-Lean Roles
 
@@ -26,7 +26,7 @@ Lean's full code Review happens only once: it examines the accumulated diff of a
 - Hotfix Reviewer: isolated from implementation, performs one consolidated Review; at most one delta after fixes.
 - Hotfix Verifier: performs black-box repro/regression/smoke on a new environment revision in test; does not read source code.
 
-The Reviewer may use a different model, or the same model with higher effort/thinking; what is mandatory is an independent session. P3, like every other level, runs the Reviewer, local verification, test smoke, and Gateway B; line count does not constitute proof of no behavior change. The BUG path is provided by progress.hotfix_document, and legacy tasks retain hotfix.md; roles must not modify local machine state.
+The Reviewer may use a different model, or the same model with higher effort/thinking; what is mandatory is an independent session. All levels require local verification, deployed acceptance and Gateway B. P0/P1 require Review. P2/P3 require it under `review.policy: always`. A small diff alone cannot prove a non-behavioral P3 change. The BUG path is provided by progress.hotfix_document, and legacy tasks retain hotfix.md; roles must not modify local machine state.
 
 ## Boundary violation detection
 

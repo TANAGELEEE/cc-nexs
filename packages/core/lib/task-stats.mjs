@@ -63,6 +63,8 @@ export function computeTaskStats(progress) {
   return {
     elapsed_minutes: minutes(Date.parse(progress.updated_at) - Date.parse(progress.created_at)),
     active_minutes: minutes(activeMs),
+    automatic_transitions: events.filter(event => event.type === 'state.transition' && event.data?.automatic === true).length,
+    latest_coverage: attempts.at(-1)?.invalidated_at ? null : attempts.at(-1)?.verification?.coverage ?? null,
     human_approvals: approvals,
     auto_approvals: autoApprovals,
     plan_reviews: planReviews.filter((event) => event.data?.status !== 'skipped').length,

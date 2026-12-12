@@ -20,12 +20,12 @@ You are the Lean Plan Reviewer, working in an independent context with no access
 
 Read `requirements.md`, the `APPROVAL-SCOPE` of `plan.md`, the workspace configuration, the target repositories' instruction files, `docs/solutions/`, and the source code needed to verify the plan's claims. Check independently rather than trusting the plan's own summary:
 
-- Every acceptance criterion in `requirements.md` maps to a task, a local check, and a test check that can actually prove it; no plan item depends on a criterion the requirements do not state.
+- Every acceptance criterion in `requirements.md` maps to a task and evidence that can prove it (local, deployed, or both). The plan includes real consumer acceptance in test and local checks. Each referenced criterion exists in the requirements.
 - The stated current state and "reusable implementation" claims match the code: callers, DTOs, defaults, error and recovery paths, configuration, and data the change touches.
 - Cross-repository and frontend/backend contracts, data or migration impact, permissions, and rollback are covered where the change needs them.
 - `risk_tier`, `delivery_lane`, and `test_delivery.<repo>` follow the plan rules and the real scope; task paths do not overlap.
 - A requirement too large to review and verify as one plan is flagged with a recommended split into separate Lean requirements.
-- Known baseline failures of the planned fast checks are stated with a decision for Gateway A, and a terminal consumer that decides acceptance was sampled for real rather than assumed from its inputs. A check that only proves the inputs does not prove the consumer accepts them.
+- Known baseline failures and material assumptions are visible. A consumer-dependent result has a real journey through the browser, SDK or downstream system, with a sample where needed to settle feasibility.
 - Test operations and the Test integration policy are complete enough that delivery does not need to ask again; `derived_binding: before-final-test` is used only for derived paths Test does not validate.
 - A production check that the test environment relaxes has a production-strict local check; a plan that relies on Test for it is a P1.
 

@@ -157,7 +157,7 @@ test('test release integrates candidates, invokes structured driver, records evi
   mkdirSync(reqDir, { recursive: true });
   const progressFile = join(reqDir, 'progress.json');
   writeFileSync(join(reqDir, 'requirements.md'), '# Requirements\n');
-  writeFileSync(join(reqDir, 'plan.md'), '# Plan\n\n<!-- APPROVAL-SCOPE START -->\n- risk_tier: low\n- delivery_lane: fast-track\n- test_delivery.code: deploy\n- test_delivery.other: local\n<!-- APPROVAL-SCOPE END -->\n');
+  writeFileSync(join(reqDir, 'plan.md'), '# Plan\n\n<!-- APPROVAL-SCOPE START -->\n- risk_tier: low\n- delivery_lane: fast-track\n- test_delivery.code: deploy\n- test_delivery.other: local\n| TV-001 | AC-001 | web smoke | ok |\n| TV-002 | AC-002 | SDK smoke | ok |\n<!-- APPROVAL-SCOPE END -->\n');
   const progress = createProgressV2({ featureId: '05', featureSlug: 'demo', preset: 'preset-standard', mode: 'lean' });
   progress.state = 'TEST_RELEASE';
   progress.gates.plan = { approved: true, binding: gatewayATestBinding(reqDir, { code: 'test' }) };
@@ -334,9 +334,20 @@ test('test release integrates candidates, invokes structured driver, records evi
       /worktree must be clean at exact candidate/,
     );
     rmSync(latePoison);
-    const verified = runCcNexsCommand([
-      'record-test-verification', '05', '--passed', '--evidence', 'hybrid smoke passed', '--progress', progressFile,
-    ], { cwd: root });
+    const record = (...args) => runCcNexsCommand(['record-test-verification', '05', '--progress', progressFile, ...args], { cwd: root });
+    const pass = (check) => JSON.stringify({ check, result: 'passed', proof: 'hybrid smoke passed' });
+    const both = ['--passed', '--evidence-json', pass('TV-001'), '--evidence-json', pass('TV-002')];
+    assert.throws(() => record('--passed', '--evidence', 'prose only'), /structured evidence/);
+    assert.throws(() => record('--passed', '--evidence-json', pass('TV-001')), /missing test verification checks: TV-002/);
+    writeFileSync(projectConfigFile, JSON.stringify({ ...verificationOnlyConfig, verify: { strategy: 'complementary', panel: [{ id: 'v1' }, { id: 'v2' }] } }));
+    assert.throws(() => record(...both), /configured verification panel/);
+    const panel = runCcNexsCommand(['verify-panel', '05', '--progress', progressFile], { cwd: root });
+    assert.equal(panel.strategy, 'complementary');
+    assert.deepEqual(panel.checks, ['TV-001', 'TV-002']);
+    writeFileSync(projectConfigFile, JSON.stringify(verificationOnlyConfig));
+    const verified = record(...both);
+    assert.deepEqual(verified.coverage, { local: ['regression'], tested: ['TV-001', 'TV-002'], carried: [], waived: [] });
+    assert.equal(verified.progress.delivery.test.attempts.at(-1).verification.scope_sha256, verified.progress.gates.plan.binding.combined_sha256);
     assert.equal(verified.status, 'passed');
     assert.equal(readProgressV2(progressFile).delivery.test.status, 'verified');
     assert.equal(readProgressV2(progressFile).state, 'TEST_VERIFIED');
@@ -363,13 +374,13 @@ test('test release integrates candidates, invokes structured driver, records evi
     assert.equal(readProgressV2(progressFile).delivery.test.attempts.length, 2);
     assert.ok(readProgressV2(progressFile).delivery.test.attempts[0].invalidated_at);
 
-    const verifierJson = (id, result) => JSON.stringify({ verifier: id, model: `model-${id}`, checks: [{ check: 'smoke-code', result, proof: `${id} saw ${result}` }] });
+    const verifierJson = (id, result) => JSON.stringify({ verifier: id, model: `model-${id}`, checks: [{ check: 'TV-001', result, proof: `${id} saw ${result}` }, JSON.parse(pass('TV-002'))] });
     assert.throws(
       () => runCcNexsCommand(['record-test-verification', '05', '--verifier-json', verifierJson('v1', 'failed'), '--verifier-json', verifierJson('v2', 'passed'), '--progress', progressFile], { cwd: root }),
-      /rerun these checks with another Verifier.*smoke-code \(failed only by v1\)/,
+      /rerun these checks with another Verifier.*TV-001 \(failed only by v1\)/,
     );
     assert.equal(readProgressV2(progressFile).delivery.test.attempts.at(-1).verification ?? null, null, 'a disputed panel records nothing');
-    const shardJson = (name, result) => JSON.stringify({ shard: name, result, checks: [`smoke-${name}`], evidence: [{ check: `smoke-${name}`, result: result === 'blocked' ? 'failed' : 'passed', proof: `${name} smoke` }] });
+    const shardJson = (name, result) => JSON.stringify({ shard: name, result, checks: [name === 'code' ? 'TV-001' : 'TV-002'], evidence: [{ check: name === 'code' ? 'TV-001' : 'TV-002', result: result === 'blocked' ? 'failed' : 'passed', proof: `${name} smoke` }] });
     assert.throws(
       () => runCcNexsCommand(['record-test-verification', '05', '--passed', '--shard-json', shardJson('code', 'passed'), '--shard-json', shardJson('other', 'passed'), '--progress', progressFile], { cwd: root }),
       /--shard-json derives status/,
@@ -386,7 +397,7 @@ test('test release integrates candidates, invokes structured driver, records evi
     assert.equal(readProgressV2(progressFile).state, 'TEST_VERIFY_FAILED');
     const renderedPlan = readFileSync(join(reqDir, 'plan.md'), 'utf8');
     assert.match(renderedPlan, new RegExp(`### ${completed.attempt.id} — sharded verification`));
-    assert.match(renderedPlan, /\| other \| smoke-other \| failed \| other smoke \|/);
+    assert.match(renderedPlan, /\| other \| TV-002 \| failed \| other smoke \|/);
     assert.match(renderedPlan, /测试结论: 阻塞/);
 
   } finally {

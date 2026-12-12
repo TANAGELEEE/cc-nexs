@@ -1,8 +1,5 @@
-// Verification panel: several independent Verifiers, on different models, run the same
-// acceptance matrix against the same deployed revision. Verification is the main gate,
-// so it gets the second pair of eyes a code Review panel used to get.
-//
-// Each Verifier reports every check as passed, failed, or not_run. Per check:
+// Independent Verifiers share a revision. A configured panel covers the full
+// matrix per member, or assigns complementary checks by risk.
 //   - failed when two Verifiers failed it, or one did and an independent rerun confirmed it;
 //   - a single unconfirmed failure must be rerun (--confirm-json) before it is recorded;
 //   - passed when at least one Verifier passed it and none failed;
@@ -14,14 +11,21 @@
 //       - id: v2
 //         profile: acceptance-alt   # or model: <id> (+ effort)
 
+import { assertCheckEvidence, checkDetail } from './verification-evidence.mjs';
 import { nativeReviewerModel } from './review-panel.mjs';
 
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const RUNTIMES = new Set(['claude', 'codex', 'pi']);
-const CHECK_RESULTS = new Set(['passed', 'failed', 'not_run']);
+export function verificationStrategy(verify = {}) {
+  const strategy = verify.strategy ?? 'full';
+  if (!['full', 'complementary'].includes(strategy)) throw new Error('[cc-nexs] verify.strategy must be full or complementary');
+  return strategy;
+}
+
 const CONCLUSION = { passed: '测试结论: 通过', blocked: '测试结论: 阻塞' };
 
 export function resolveVerifyPanel(verify = {}, runtime) {
+  verificationStrategy(verify);
   let entries = verify.panel;
   if (entries === undefined) return [];
   if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
@@ -55,7 +59,7 @@ function text(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export function mergeVerifierResults(verifiers, { requiredChecks = [], confirmations = [], panel = [] } = {}) {
+export function mergeVerifierResults(verifiers, { requiredChecks = [], confirmations = [], panel = [], strategy = 'full' } = {}) {
   if (!Array.isArray(verifiers) || verifiers.length < 2) throw new Error('[cc-nexs] a verification panel needs at least two Verifier results');
   const ids = verifiers.map((item) => item?.verifier);
   if (ids.some((id) => !text(id)) || new Set(ids).size !== ids.length) throw new Error('[cc-nexs] each Verifier result needs a unique verifier id');
@@ -65,59 +69,80 @@ export function mergeVerifierResults(verifiers, { requiredChecks = [], confirmat
       throw new Error(`[cc-nexs] the verification panel is ${expected.join(', ')}; got results from ${ids.join(', ')}`);
     }
   }
-  const checks = requiredChecks.length ? requiredChecks : [...new Set(verifiers.flatMap((item) => (item.checks || []).map((entry) => entry?.check)))];
+  verificationStrategy({ strategy });
+  const checks = new Set(requiredChecks);
+  const votes = new Map();
   for (const verifier of verifiers) {
     if (!text(verifier.model)) throw new Error(`[cc-nexs] Verifier ${verifier.verifier} must name the model it ran on`);
-    const byCheck = new Map((verifier.checks || []).map((entry) => [entry?.check, entry]));
-    for (const check of checks) {
-      const entry = byCheck.get(check);
-      if (!entry) throw new Error(`[cc-nexs] Verifier ${verifier.verifier} did not report ${check}`);
-      if (!CHECK_RESULTS.has(entry.result)) throw new Error(`[cc-nexs] Verifier ${verifier.verifier} ${check}: result must be passed, failed, or not_run`);
-      if (entry.result === 'not_run' ? !text(entry.reason) : !text(entry.proof)) {
-        throw new Error(`[cc-nexs] Verifier ${verifier.verifier} ${check}: ${entry.result === 'not_run' ? 'not_run needs a reason' : `${entry.result} needs proof`}`);
+    if (!Array.isArray(verifier.checks) || !verifier.checks.length) throw new Error(`[cc-nexs] Verifier ${verifier.verifier} has no checks`);
+    const byCheck = new Map();
+    for (const entry of verifier.checks) {
+      assertCheckEvidence(entry);
+      if (byCheck.has(entry.check)) throw new Error(`[cc-nexs] duplicate result from ${verifier.verifier} for ${entry.check}`);
+      byCheck.set(entry.check, { ...entry, verifier: verifier.verifier });
+      checks.add(entry.check);
+    }
+    votes.set(verifier.verifier, byCheck);
+  }
+  if (strategy === 'full') {
+    for (const [id, byCheck] of votes) {
+      // A new probe may be specific to one client. Never discard its failures.
+      for (const check of requiredChecks.length ? requiredChecks : checks) {
+        if (!byCheck.has(check)) throw new Error(`[cc-nexs] Verifier ${id} did not report ${check}`);
       }
     }
   }
   const confirmed = new Map();
   for (const item of confirmations) {
-    if (!checks.includes(item?.check) || !['passed', 'failed'].includes(item.result) || !text(item.proof) || !text(item.verifier)) {
+    if (!checks.has(item?.check) || !['passed', 'failed'].includes(item.result) || !text(item.proof) || !ids.includes(item.verifier)) {
       throw new Error('[cc-nexs] a confirmation needs a matrix check, result passed or failed, proof, and the verifier that reran it');
     }
+    assertCheckEvidence(item);
+    if (confirmed.has(item.check)) throw new Error(`[cc-nexs] duplicate confirmation for ${item.check}`);
     confirmed.set(item.check, item);
   }
   const rows = [];
   const disputed = [];
   for (const check of checks) {
-    const entries = verifiers.map((verifier) => ({ verifier: verifier.verifier, ...(verifier.checks.find((entry) => entry.check === check)) }));
+    const entries = [...votes.values()].map((byCheck) => byCheck.get(check)).filter(Boolean);
+    if (!entries.length) throw new Error(`[cc-nexs] no Verifier reported ${check}`);
     const failed = entries.filter((entry) => entry.result === 'failed');
     const passed = entries.filter((entry) => entry.result === 'passed');
     const rerun = confirmed.get(check);
+    if (rerun && failed.length !== 1) throw new Error(`[cc-nexs] ${check} has no single failure to confirm`);
     let result;
     if (failed.length >= 2) result = 'failed';
     else if (failed.length === 1) {
       if (!rerun) { disputed.push(`${check} (failed only by ${failed[0].verifier})`); continue; }
       if (rerun.verifier === failed[0].verifier) throw new Error(`[cc-nexs] ${check} must be confirmed by a Verifier other than ${failed[0].verifier}`);
       result = rerun.result;
-    } else result = passed.length ? 'passed' : 'not_run';
-    rows.push({ check, result, entries, ...(rerun && failed.length === 1 && { confirmation: rerun }) });
+    } else if (passed.length) result = 'passed';
+    else {
+      const other = new Set(entries.filter((entry) => entry.result !== 'not_run').map((entry) => entry.result));
+      if (other.size > 1) throw new Error(`[cc-nexs] ${check} has conflicting carried and waived evidence`);
+      result = [...other][0] || 'not_run';
+    }
+    const decision = rerun || (result === 'not_run' && entries.find(entry => text(entry.required_input) || text(entry.blocked_by)))
+      || entries.find((entry) => entry.result === result);
+    rows.push({ check, result, entries, decision, ...(rerun && { confirmation: rerun }) });
   }
   if (disputed.length) {
     throw new Error(`[cc-nexs] rerun these checks with another Verifier and record the outcome with --confirm-json before recording the panel: ${disputed.join('; ')}`);
   }
   const notRun = rows.filter((row) => row.result === 'not_run');
   const blockers = notRun.map((row) => {
-    const entry = row.entries.find((item) => text(item.required_input)) || row.entries[0];
+    const entry = row.decision;
     return {
-      type: 'human_input_required', check: row.check, reason: entry.reason,
+      ...entry, type: 'human_input_required',
       attempted: entry.attempted || row.entries.map((item) => `${item.verifier}: ${item.reason}`).join('; '),
       required_input: entry.required_input || '', resume_action: entry.resume_action || '',
     };
   });
   const status = rows.some((row) => row.result === 'failed') ? 'blocked' : notRun.length ? 'manual_required' : 'passed';
   const evidence = [
-    ...rows.flatMap((row) => row.entries.map((entry) => ({ check: row.check, verifier: entry.verifier, result: entry.result, proof: entry.proof || entry.reason }))),
+    ...rows.flatMap((row) => row.entries.map(({ type, ...entry }) => entry)),
     ...rows.filter((row) => row.confirmation).map((row) => ({ check: row.check, verifier: row.confirmation.verifier, result: row.confirmation.result, proof: row.confirmation.proof, type: 'confirmation' })),
-    ...rows.map((row) => ({ check: row.check, result: row.result, type: 'panel_result' })),
+    ...rows.map((row) => ({ ...row.decision, type: 'panel_result' })),
     ...(status === 'manual_required' ? blockers : []),
   ];
   return { status, rows, evidence, models: Object.fromEntries(verifiers.map((item) => [item.verifier, item.model])) };
@@ -140,7 +165,7 @@ export function renderPanelVerification({ attemptId, environmentRevision = {}, s
     `|---|${ids.map(() => '---|').join('')}---|`,
     ...rows.map((row) => `| ${cell(row.check)} | ${ids.map((id) => {
       const entry = row.entries.find((item) => item.verifier === id);
-      return cell(`${entry.result}: ${entry.proof || entry.reason}`);
+      return entry ? cell(`${entry.result}: ${checkDetail(entry)}`) : '—';
     }).join(' | ')} | ${cell(row.confirmation ? `${row.result} (rerun by ${row.confirmation.verifier})` : row.result)} |`),
     '',
     CONCLUSION[status] || '- Result: manual_required (see the human-input blockers above)',

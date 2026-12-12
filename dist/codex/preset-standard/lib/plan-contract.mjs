@@ -63,11 +63,22 @@ export function extractPlanDerivedBinding(planText) {
 }
 
 function tableRows(text, prefix) {
-  return text.split('\n').filter((line) => new RegExp(`^\\|\\s*${prefix}-\\d+\\s*\\|`).test(line));
+  const suffix = ['LV', 'TV'].includes(prefix) ? '[a-zA-Z]*' : '';
+  const row = new RegExp('^\\|\\s*' + prefix + '-\\d+' + suffix + '\\s*\\|');
+  return text.split('\n').map((line) => line.trim()).filter((line) => row.test(line));
 }
 
-function acIds(lines) {
-  return new Set(lines.flatMap((line) => line.match(/\bAC-\d+\b/g) || []));
+function rowAcs(line) {
+  return (line.split('|')[2] || '').match(/\bAC-\d+\b/g) || [];
+}
+
+// Keep the identifiers used for approval and acceptance in lockstep. A split
+// check such as TV-003a is a separate obligation, including after a repair.
+export function planCheckRows(scope, prefix) {
+  return tableRows(scope, prefix).map((line) => ({
+    check: line.split('|')[1].trim(),
+    acs: rowAcs(line),
+  }));
 }
 
 // Paths that make a plan ineligible for --auto-plan, require a Review of a low/medium
@@ -106,14 +117,22 @@ export function requirementAcIds(reqDir) {
   return [...new Set(tableRows(requirements, 'AC').map((line) => line.match(/AC-\d+/)[0]))];
 }
 
-// Every acceptance criterion in requirements.md must be planned, checked locally, and
-// verified in test; a plan may not invent criteria the requirements do not contain.
+// Every AC needs an owner and evidence. A local-only invariant and a deployed
+// user journey can share a plan without duplicating either check.
 export function assertRequirementTraceability(reqDir) {
   const scope = extractApprovalScope(readFileSync(join(reqDir, 'plan.md'), 'utf8'));
   const required = requirementAcIds(reqDir);
   if (required.length === 0) throw new Error('[cc-nexs] requirements.md must list acceptance criteria as AC-xxx table rows');
-  const coverage = { task: acIds(tableRows(scope, 'T')), 'local check': acIds(tableRows(scope, 'LV')), 'test check': acIds(tableRows(scope, 'TV')) };
+  const local = planCheckRows(scope, 'LV');
+  const test = planCheckRows(scope, 'TV');
+  const rows = [...local, ...test];
+  const coverage = {
+    task: new Set(tableRows(scope, 'T').flatMap(rowAcs)),
+    'local or test check': new Set(rows.flatMap((row) => row.acs)),
+  };
   const gaps = [];
+  if (!local.length || !test.length) gaps.push('each plan needs local (LV) checks and real environment (TV) acceptance');
+  if (new Set(rows.map((row) => row.check)).size !== rows.length) gaps.push('duplicate LV or TV check ID');
   for (const [kind, covered] of Object.entries(coverage)) {
     const missing = required.filter((id) => !covered.has(id));
     if (missing.length) gaps.push(`${kind}: ${missing.join(', ')}`);
@@ -134,6 +153,15 @@ function planReviewScopeDigest(requirements, approvalScope) {
   const tasks = tableRows(approvalScope, 'T').map((line) => line.trim());
   const classification = lines.filter((line) => CLASSIFICATION_LINE.test(line)).map((line) => line.trim());
   return digest(`${requirements}\n${tasks.join('\n')}\n${classification.join('\n')}`);
+}
+
+// A previous independent review covers unchanged requirements, tasks and
+// risk/delivery classification. Other edits still require a fresh plan binding.
+export function planReviewPolicy(binding, previous) {
+  if (['low', 'medium'].includes(binding.risk_tier)) return 'optional';
+  if (binding.review_scope_sha256 && previous?.review_scope_sha256 === binding.review_scope_sha256
+    && (previous.status === 'passed' || previous.carried === true)) return 'carry';
+  return 'required';
 }
 
 export function planApprovalBinding(reqDir, { requireRiskTier = false, requireDeliveryLane = false } = {}) {

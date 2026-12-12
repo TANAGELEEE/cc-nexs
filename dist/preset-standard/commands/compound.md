@@ -185,6 +185,4 @@ Success path:
 - If it declares a skip, `docs/solutions/` has no newly added files after this run
 - Do not modify `progress.md`, and do not modify other historical archives under `all-docs/doc/${ID}/`
 
-## Model dispatch preview
-
-Before any role dispatch, follow `<plugin-root>/rules/model-discovery.md` and resolve models with `cc-nexs dispatch <id> --role <role> --reason "<task>"`: show its preview when it prints one, start immediately without waiting for a reply, and record the actual result with `dispatch-result`. Apply real user corrections before start or to the next batch; never restart a running role merely to change models. This applies to the current runtime, including Claude-native single-step commands. Commands that do not dispatch roles need no model discovery.
+Follow `rules/model-discovery.md` for role assignments. Use `cc-nexs dispatch <id> --role <role> --reason "<task>"`. Continue on the advisory preview and record real outcomes with `dispatch-result`.

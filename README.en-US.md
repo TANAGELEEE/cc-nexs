@@ -19,15 +19,23 @@ Source stays easy to maintain (monorepo) while distribution artifacts stay flat 
 
 | Preset | Use case | Roles | Tools | Language |
 |--------|---------|------|------|------|
-| `preset-standard` | General multi-repo projects; the concrete tech stack is injected by a private overlay | **lean** requirements and **hotfix** repairs; Pi runs each role as an isolated Pi process | Each Lean/Hotfix role can configure its model and effort/thinking; the public preset does not pin model IDs | English |
+| `preset-standard` | General multi-repo projects; the concrete tech stack is injected by a private overlay | **lean** requirements and **hotfix** repairs | Each Lean/Hotfix role can configure its model and effort/thinking; the public preset does not pin model IDs | English |
 
 To add a preset, follow [docs/extending-presets.md](./docs/extending-presets.md). For modes and role selection, see [docs/role-map.md](./packages/preset-standard/docs/role-map.md) in `preset-standard`.
 
-New requirements in `preset-standard` use Lean. The plan comes from the Planner, or from a plan the user wrote in a runtime's plan mode (`/cc-nexs:plan <id> --from <file>`), which the Planner only normalizes. A low/medium plan goes straight to Gateway A, where the human reviews it; a high/critical plan is first fact-checked by an independent Plan Reviewer against the requirements and the code, and a blocked plan gets one revision. Gateway A refuses a plan whose acceptance criteria do not each trace to a task, a local check, and a test check; the plan also declares the verification accounts and data each check needs and how to prepare them, so Verifiers do not stop to ask later. A requirement initialized with `--auto-plan` passes Gateway A without stopping only when its plan is fast-track, low/medium, and touches no sensitive path.
+Use Lean for new requirements. The Planner drafts a plan or normalizes a supplied file with `/cc-nexs:plan <id> --from <file>`. Each acceptance criterion needs a task and a local check (LV), a deployed check (TV), or both. The plan as a whole needs local verification and at least one real user journey in test. For example, prove configuration rollback locally and exercise the official SDK through polling and the final result in test.
 
-Verification is the main gate, so every Lean candidate follows one order: parallel implementation across worktree/feature branches → fast local checks (lint, the affected tests, the changed page; whole production builds stay in CI) → a consolidated Review only where required → test integration and deployment → black-box verification → Gateway B. Locally unverifiable items are recorded as structured `deferred_to_test` evidence, and a check that already fails the same way on the merge-base is recorded as `baseline_failed` instead of blocking. Test branches are shared overlays: other tasks' commits there are recorded, conflicts this workspace already resolved are replayed, `test_keep_target` paths take the test side, and a push race is redone on the new tip, so only new conflicts reach the Developer. A later pipeline that deploys a revision containing the integration proves the candidate too, and `release-test --resume --wait` waits for CI inside the run instead of ending it. Verifiers drive each repository through its `.cc-nexs/verify/` guide and feature map (`/cc-nexs:verify-skill`); a configured `verify.panel` runs several Verifiers on different models over the same matrix and merges their per-check results, and a failure only one of them saw is rerun by another before it counts. A repair's test attempt rechecks only what the repair can affect.
+Gateway A binds the requirements and plan. Low and medium risk can record a skipped review. High and critical risk require an independent fact check, with one revision if blocked. Explicit `--auto-plan` is limited to eligible low/medium fast-track plans without sensitive paths.
 
-A code Review runs before test, and only where it finds what black-box checks cannot: `review.policy: risk` (default) requires it for high/critical plans and for candidates touching migrations, infrastructure and CI files, directories named for auth, permission, secrets, payment or deployment, or `review.required_paths`; `review.policy: always` restores it for every task. It runs the configured review panel: every reviewer gets the same brief (break this change, prove each finding with a run), in parallel, on its own model, and may be a native subagent or another agent CLI (`codex-cli`, `claude-cli`, `agy-cli`, `dsh-cli`, `pi-cli`). When a reviewer reports a P0/P1, a Judge reruns its command; only a confirmed run-proven failure blocks. A repair carries the Review when every blocking finding has a passing local check of its id and no sensitive path changed, and gets one delta closure otherwise. When the base moves after verification but still merges cleanly, the tested candidate and its evidence stay valid; a real conflict is resolved by merging the base into the feature branch, building locally and releasing through the MR, without another Review or test. Hotfixes follow the same rules: P0/P1 are reviewed before test, P2/P3 are gated by test verification. Browser, login/MFA, and acceptance URLs belong to post-deployment verification; a missing capability the plan did not pre-authorize enters a recoverable `manual_required` without rolling back the test merge/CI. A requirement too large to review and verify as one plan is split into separately approved Lean requirements.
+Use `cc-nexs environment <id>` while planning. It lists worktrees, cached test-branch lag, configured capabilities and guide locations. Confirm the intended target, test account access, credits, fixtures, cleanup and authorized operations. Cached Git data can be stale. Target switches still require authorization. Maintain the project guide with `/cc-nexs:verify-skill`.
+
+Implement in the assigned worktrees, run focused local checks and complete any required Review before deploying to test. Use `release-test <id> --resume --wait` for pending CI on the existing attempt. Verify the serving revision, including replicas during rollout. Use `verify-guides <id>` to find the guides and feature maps for the candidate. Verify the real consumer through its final observable result. Record each check with `--evidence-json`. Local passes, fresh test observations, carried results and explicit user waivers are counted separately. An infrastructure deferral needs a fresh passing result for that check in test. Compile, type and lint checks cannot be deferred.
+
+A single independent Verifier is the default. Configured panels use `verify.strategy: full` for independent execution of all required checks or `complementary` to divide scenarios while covering the complete set. Another Verifier must independently rerun a lone failure. After repair, repeat failed, blocked, affected and smoke checks. An unaffected pass can carry with its previous attempt ID and justification on the same approved scope and target.
+
+With `review.policy: risk`, high/critical Lean plans and changes to sensitive paths require an independent code Review before test. The controller evaluates the full candidate diff from the assigned base, including earlier commits and both sides of renames. Hotfix P0/P1 require Review. P2/P3 normally proceed to test. `review.policy: always` requires Review for every candidate.
+
+Reviewers work independently on the same brief. A Judge reruns reported P0/P1 failures. A previous Lean Review can carry if all blocking finding IDs have passing checks and the repair touched no sensitive paths. Otherwise one delta Review is available. Gateway B binds the exact candidate, applicable Review and test evidence before the base merge. A real human-input blocker preserves the deployment for resumption. See [the workflow](./packages/preset-standard/docs/workflow.md) for the evidence format and exceptions.
 
 The review and verification panels live in `cc-nexs.config.yml` or `.cc-nexs/overlay.yml`; without them, one native reviewer and one Verifier use their roles' routing:
 
@@ -51,11 +59,13 @@ review:
   required_paths:              # extra repository-relative globs that require a Review
     - src/lib/public-apis/**
 verify:
-  panel:                       # two or more Verifiers on the same matrix; unset = one Verifier
+  strategy: full               # complementary divides journeys across the panel
+  panel:                       # omit for a single Verifier
     - id: v1                   # role routing
     - id: v2
       profile: acceptance-alt  # or model: <id>
 workflow:
+  delegation: adaptive         # isolated always starts a separate role session
   local_verify:
     heavy:                     # cc-nexs heavy -- <command>: workspace-wide slots for builds/tests/dev servers
       slots: 2
@@ -121,7 +131,7 @@ The default `models.roles` already generated by legacy Lean/Hotfix features will
 ```
 Migration only removes complete default mappings that structurally and exactly match the old template; any custom role/profile/routing is preserved. `--bind-plan-risk` is a separate opt-in: it only backfills hash-verified concrete risks into the legacy Gateway A and records a migration event; stale/missing/ambiguous scopes are rejected for writing.
 
-All four Lean roles in Claude Code use independent Claude subagents; all four Lean roles in Codex use independent native agents; Pi runs each role as its own headless Pi process through `cc_nexs_dispatch`, passing `--model` and `--thinking` per child, with no subagent package and no need to maintain a separate role mapping in `.pi/settings.json`. Pi's `fallback_models` only retries failed tasks and does not re-run parallel siblings that already succeeded.
+Run `cc-nexs dispatch` for role selection even when the host has no plugin-root variable. The packaged CLI can locate its bundled preset. For routine work, `execution=adaptive` allows the session to act as Planner or authorized Developer if it can honor the same role permissions, model and effort. Independent assessments, parallel work, explicit overrides, high-risk roles and repairs stay isolated. Claude Code and Codex use native agents for delegated work. Pi uses one `cc_nexs_dispatch` child per delegated task and retries only an unavailable executor.
 
 ## Directory Structure
 ```
@@ -311,6 +321,10 @@ Claude Code, Codex, and Pi share the same command semantics but use each runtime
 /cc-nexs:build [--phase=...]      # select and run build/test commands from git diff
 /cc-nexs:verify-skill <repo> [--docs|--workspace] [--refresh] # write or audit the guide and feature map (repo, docs repo, or workspace .cc-nexs/verify/)
 cc-nexs stats --all [--since <date>] [--remote]   # rounds, verdicts, stops and recurring causes across the workspace (--remote: every machine's shared tasks)
+cc-nexs init-lean search-page --description "Find products" --repos api  # reserve, create worktrees and initialize progress
+cc-nexs environment <id>        # inspect targets and available verification guides before planning
+cc-nexs status <id>             # read the current state and action
+cc-nexs next <id>               # persist evidence-backed moves up to the next action
 cc-nexs share-progress <id>     # publish a task's progress snapshot for other machines (run at every stop)
 cc-nexs heavy -- <command>      # run a build/test/dev server in a workspace-wide slot with a memory cap
 cc-nexs release-test <id> --resume --wait   # wait for a running test deployment inside the run
@@ -320,9 +334,11 @@ cc-nexs commit-candidate <id> --repo <repo> --message "<msg>" --path <path>   # 
 cc-nexs reclaim-worktrees --sizes   # list reclaimable worktrees, idle scratch and unmanaged runtime files
 
 /cc-nexs:hotfix "symptom description" --repos=api  # hotfix/<key> + BUG document without consuming a requirement number
-/cc-nexs:hotfix [bug-key]         # resume: local verification, independent Review, test, Gateway B
+/cc-nexs:hotfix [bug-key]         # resume local verification, risk-based Review, test and Gateway B
 /cc-nexs:revise-hotfix [bug-key] --reason "reason" --authorization-evidence "existing authorization" # rebind the original task
 ```
+The controller owns `progress.json`. Preserve the reserved README and marker through `finalize-docs`. Add `--advance` to `verify-local`, `record-review` or `record-test-verification` to receive the next action immediately. `next` cannot start CI, grant approval or merge a branch.
+
 Gateway A/B are state-machine pause points, not global tool locks. While waiting for human confirmation, the parent session can still perform Git, SQL, SSH, deployment, diagnostics, and documentation operations authorized by the user; only the next cc-nexs role will not be dispatched.
 
 ### Multi-module projects automatically select the build command by directory (since v0.3)

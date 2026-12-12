@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep, win32 } from 'node:path';
 
 import { matchAny } from './build-selector.mjs';
 import { gitIdentityEnv, resolveGitIdentity } from './git-identity.mjs';
-import { recordRepositoryCandidatePrepared } from './progress-v2.mjs';
+import { readProgressV2, recordRepositoryCandidatePrepared } from './progress-v2.mjs';
 
 function git(repo, args, options = {}) {
   return execFileSync('git', ['-C', repo, ...args], {
@@ -171,6 +171,17 @@ export function createWorkspaceWorktrees(workspace, {
   }
 }
 
+// Use the actual tree diff, including both sides of a rename, for risk. Keep the
+// per-commit staged list separate for ownership, the event ledger and CLI output.
+export function candidateDiff(repo, baseCommit, commit) {
+  if (!baseCommit) return {};
+  if (![baseCommit, commit].every((sha) => /^[a-f0-9]{40,64}$/.test(sha))) throw new Error('[cc-nexs] invalid candidate diff commit');
+  const paths = execFileSync('git', ['-C', repo, 'diff', '--no-renames', '--name-only', '-z', baseCommit, commit, '--'], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).split('\0').filter(Boolean);
+  return { baseCommit, paths };
+}
+
 export function commitCandidate({ repositoryId, repo, worktree, branch, featureKey, paths, message, progressFile = null, finalDocs = false }) {
   assertSegment(repositoryId, 'repository id');
   if (!Array.isArray(paths) || paths.length === 0) throw new Error('[cc-nexs] candidate paths are required');
@@ -179,6 +190,11 @@ export function commitCandidate({ repositoryId, repo, worktree, branch, featureK
   if (!isWorktreeRegistered(registered, realWorktree)) throw new Error('[cc-nexs] unregistered worktree');
   if (git(worktree, ['branch', '--show-current']) !== branch) throw new Error(`[cc-nexs] worktree branch mismatch: expected ${branch}`);
   const identity = resolveGitIdentity(repo);
+  const assignment = progressFile && !finalDocs ? readProgressV2(progressFile).repositories[repositoryId] : null;
+  const baseCommit = assignment?.candidate?.paths_base || assignment?.base_commit;
+  if (baseCommit && (!/^[a-f0-9]{40,64}$/.test(baseCommit) || !isAncestor(worktree, baseCommit, 'HEAD'))) {
+    throw new Error(`[cc-nexs] ${repositoryId} worktree does not contain its assigned candidate base`);
+  }
   if (git(worktree, ['diff', '--cached', '--name-only'])) {
     throw new Error('[cc-nexs] refusing candidate while unrelated staged changes exist');
   }
@@ -219,6 +235,7 @@ export function commitCandidate({ repositoryId, repo, worktree, branch, featureK
     recordRepositoryCandidatePrepared(progressFile, repositoryId, {
       candidateRef,
       staged: staged.split('\n'),
+      ...candidateDiff(repo, baseCommit, commit),
     }, { finalDocs });
   }
   return { branch, commit, candidateRef, staged: staged.split('\n') };

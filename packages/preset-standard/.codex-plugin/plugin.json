@@ -1,7 +1,7 @@
 {
   "name": "cc-nexs",
-  "version": "0.20.0",
-  "description": "Lean low-token development pipeline: independent plan review and plan gate, local verification, one consolidated Review, test acceptance, release gate, and Hotfix repairs.",
+  "version": "0.21.0",
+  "description": "Lean and Hotfix delivery with scoped worktrees, risk-based review, independent test acceptance and approved base integration.",
   "author": {
     "name": "cc-nexs"
   },
@@ -18,7 +18,7 @@
   "interface": {
     "displayName": "cc-nexs",
     "shortDescription": "Run cc-nexs SOP workflows in Codex",
-    "longDescription": "cc-nexs runs a low-token Lean workflow with an independent plan review, two human gates, per-repository worktrees, deterministic local verification, one consolidated Review, test verification, configurable per-role models, and approved base integration. Standalone hotfix repairs share the same delivery controls.",
+    "longDescription": "cc-nexs coordinates scoped implementation, local evidence, risk-based review, test deployment and independent acceptance. Configurable role models and release gates apply to Lean and Hotfix tasks.",
     "developerName": "cc-nexs",
     "category": "Engineering",
     "capabilities": [

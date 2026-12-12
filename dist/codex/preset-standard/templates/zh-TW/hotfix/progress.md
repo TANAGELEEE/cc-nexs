@@ -9,11 +9,7 @@ current_state: INIT
 updated_at: null
 ```
 
-## 狀態骨架
-
-`INIT → HOTFIX_IMPLEMENTING → HOTFIX_IMPLEMENTED → HOTFIX_LOCAL_VERIFYING → HOTFIX_REVIEWING → HOTFIX_CANDIDATE_READY → HOTFIX_TEST_RELEASE → HOTFIX_TEST_VERIFYING → HOTFIX_RELEASE_PENDING_HUMAN → HOTFIX_BASE_MERGING → COMPLETE`
-
-任何修復最多經過一次 `HOTFIX_LOCAL_REVERIFYING → HOTFIX_DELTA_REVIEW`。再次阻塞進入 `HUMAN_INTERVENTION`。P3 同樣需要獨立 Review。已有使用者授權的同一故障修訂使用 `revise-hotfix` 在原 key/分支重綁、保留歷史並清除當前證據；不得手改狀態或計數。
+用 `cc-nexs next <key>` 繼續。P0/P1 或 `review.policy: always` 需要獨立 Review。所有等級都要驗證部署後的使用者流程並通過 Gateway B。同一故障經授權修改範圍後用 `revise-hotfix` 重新綁定。
 
 ## 歷史軌跡
 

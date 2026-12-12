@@ -69,7 +69,7 @@ test('start-hotfix rejects a non-INIT feature before scope binding', () => {
   }
 });
 
-test('Hotfix path violations stop for authorized scope revision and P3 still requires Review', () => {
+test('Hotfix path violations stop for authorized scope revision and P3 follows the active Review policy', () => {
   const root = mkdtempSync(join(tmpdir(), 'cc-nexs-hotfix-p3-'));
   const api = join(root, 'api');
   const docs = join(root, 'all-docs', 'doc', '32.p3-boundary');
@@ -141,7 +141,9 @@ test('Hotfix path violations stop for authorized scope revision and P3 still req
     const passed = assertHotfixCandidate({ cwd: root, featureId: '32' });
     assert.equal(passed.status, 'passed');
     let saved = readProgressV2(progressFile);
-    assert.equal(passed.review_required, true);
+    assert.equal(passed.review_required, false);
+    writeFileSync(join(root, '.cc-nexs', 'overlay.json'), JSON.stringify({ review: { policy: 'always' } }));
+    assert.equal(assertHotfixCandidate({ cwd: root, featureId: '32' }).review_required, true);
     assert.equal(saved.review.status, 'idle');
     assert.deepEqual(saved.local_verification.attempts[0].evidence, ['smoke']);
 

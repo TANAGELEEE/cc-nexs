@@ -1,5 +1,5 @@
 name: preset-standard
-version: 0.20.0
+version: 0.21.0
 description: General multi-role development SOP with Lean requirements and Hotfix repairs; no language, framework, repository, or organization conventions are bound.
 language: en-US
 
@@ -81,8 +81,9 @@ roles:
       model_profile: balanced
 
 # Runtime adaptation is capability-based, never tied to a literal model id.
-# Claude Code keeps all Lean and Hotfix roles in isolated Claude subagents.
-# Codex maps every role to an independent native agent and never invokes Claude Code or nested Codex CLI.
+# These executor and session_isolation settings apply to delegated roles.
+# workflow.delegation controls whether a routine assignment can stay in the host.
+# Codex maps delegated roles to independent native agents and never invokes Claude Code or nested Codex CLI.
 # The one exception on every runtime is a `review.panel` reviewer the project configures
 # with a CLI executor (codex-cli, claude-cli, agy-cli, dsh-cli, pi-cli); see rules/review-findings.md.
 runtimes:
@@ -199,7 +200,7 @@ models:
 # orchestrator 启动时读需求目录的 config.json.mode 选择对应分支；lean 为新需求默认。
 modes:
   lean:
-    description: Plan-first with an independent plan review and two human gates; qualifying small requirements default to fast test delivery followed by one consolidated Review, while environment-only local checks can be structured as mandatory test verification.
+    description: Plan approval, local checks, risk-based Review before test, black-box acceptance and approval of the exact release candidate.
     enabled:
       - lean-planner
       - lean-plan-reviewer
@@ -212,7 +213,7 @@ modes:
       fix_per_bug: 2
 
   hotfix:
-    description: Standalone latest-base Hotfix worktree and BUG document without consuming a requirement number; local verification, independent Review at every severity, black-box test acceptance, and a human base gate.
+    description: Standalone latest-base Hotfix worktree and BUG document without consuming a requirement number; local checks, risk-based Review before test, black-box acceptance and a human base gate.
     enabled:
       - hotfix-developer
       - hotfix-reviewer
@@ -250,6 +251,7 @@ paths:
   bugs_dir: "bugs/"
 
 workflow:
+  delegation: adaptive
   default_mode: lean
   test_release:
     policy: auto_if_ready
