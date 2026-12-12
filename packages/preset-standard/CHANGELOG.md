@@ -4,6 +4,17 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-12
+
+### Fixed
+
+- Validate the full candidate diff against approved task paths and active amendments. Blocked amendments return to planning. Git checks the resolved merge tree before carrying test evidence and approval across a base sync.
+- Require a current plan, exact deployment and complete acceptance at approval and merge. A scope change or deferred generator requires a new acceptance run even if the commit stays the same. Reuse the same deployment where proven and reopen only outstanding local deferrals.
+- Prevent skips from replacing a blocked plan review. New code reviews use stored panel results and explicit decisions on reported P0/P1 findings. A first review needs the full candidate. Automatic closure requires the original reproduction on the right repository.
+- Bind local verification commands at plan approval. Require `--attempt` for test verification and check the revision, panel membership, selected models and allowed fallbacks. Count Lean product failures once per check and attempt, respecting configured repair limits.
+- Distinguish parent IDs, dotted subtasks and numeric aliases. Verify registered worktrees on resume, preserve local edits and avoid filing a BUG under a different task.
+- Use the same Windows launcher for both base integration drivers. Align the Lean and Hotfix instructions across Claude Code, Codex and Pi.
+
 ## [0.21.0] - 2026-12-12
 
 ### Added

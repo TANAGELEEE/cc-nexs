@@ -33,7 +33,9 @@ try {
   git(target, ['config', 'user.name', 'cc-nexs release bot']);
   git(target, ['config', 'user.email', 'cc-nexs@users.noreply.github.com']);
   git(target, ['add', '--all']);
-  git(target, ['commit', '-m', `chore: public v${version} import`]);
+  // Detached Git maintenance can recreate .git/info while the disposable
+  // checkout is being removed after the audit.
+  git(target, ['-c', 'maintenance.auto=false', 'commit', '-m', `chore: public v${version} import`]);
   execFileSync(process.execPath, [join(target, 'scripts/public-audit.mjs'), '--history'], {
     cwd: target, stdio: 'inherit', env: { ...process.env, CC_NEXS_PUBLIC_DENYLIST_FILE: process.env.CC_NEXS_PUBLIC_DENYLIST_FILE || '' },
   });
@@ -41,5 +43,5 @@ try {
   if (commits !== '1') throw new Error(`expected one clean public commit, found ${commits}`);
   console.log('Clean-history public release smoke passed (one noreply import commit).');
 } finally {
-  rmSync(target, { recursive: true, force: true });
+  rmSync(target, { recursive: true, force: true, maxRetries: 3 });
 }

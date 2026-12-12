@@ -414,7 +414,7 @@ function parseReviewerOptions(args) {
 
 function parseCandidateOptions(args) {
   const values = { '--repo': 'repositoryId', '--message': 'message', '--progress': 'progressPath' };
-  const options = { paths: [], progressPath: null };
+  const options = { paths: [], compileOnly: [], progressPath: null };
   const positional = [];
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
@@ -422,6 +422,7 @@ function parseCandidateOptions(args) {
     const flag = equals < 0 ? token : token.slice(0, equals);
     const value = () => (equals < 0 ? requireValue(args, ++index, flag) : token.slice(equals + 1));
     if (flag === '--path') options.paths.push(value());
+    else if (flag === '--compile-only') options.compileOnly.push(value());
     else if (values[flag]) options[values[flag]] = value();
     else if (token.startsWith('-')) throw new Error(`unknown option: ${token}`);
     else positional.push(token);
@@ -690,10 +691,14 @@ function printResult(result) {
   }
   if (result.kind === 'dispatch-result') { console.log(`cc-nexs dispatch result: ${result.role} ${result.outcome} (batch ${result.batch})`); return; }
   if (result.kind === 'verify-panel') {
+    if (result.attempt) console.log(`--attempt ${result.attempt} environment_revision=${JSON.stringify(result.environment_revision)}`);
     if (!result.verifiers.length) console.log(`cc-nexs verify panel (${result.runtime}): one Verifier runs ${result.checks.join(', ') || 'the bound smoke and regression checks'}`);
     else {
       console.log(`cc-nexs verify panel (${result.runtime}): ${result.strategy === 'complementary' ? 'divide checks across Verifiers, together cover' : 'each Verifier runs'} ${result.checks.join(', ') || 'the whole matrix'} on the same revision`);
-      for (const verifier of result.verifiers) console.log(`- ${verifier.id}: ${typeof verifier.model === 'string' ? verifier.model : `${verifier.model.model} (${verifier.model.effort}, ${verifier.model.source})`}`);
+      for (const { id, model } of result.verifiers) {
+        const fallback = model.fallback_models?.length ? ` fallback=${model.fallback_models.join(',')}` : '';
+        console.log(`- ${id}: ${typeof model === 'string' ? model : `${model.model} (${model.effort}, ${model.source})${fallback}`}`);
+      }
     }
     return;
   }
@@ -953,19 +958,18 @@ function printUsage() {
   console.error('  Evidence controls verify-local, record-review and record-test-verification accept --advance [--no-auto-test-release]');
   console.error('  cc-nexs verify-local <feature-id> [--preflight|--passed|--failed|--deferred-to-test --evidence-json <json>] [--progress <path>]');
   console.error('  cc-nexs record-review <feature-id> --document-findings [--not-reproduced <finding-id>]... [--closure|--gateway-b-delta] [--progress <path>]');
-  console.error('  cc-nexs record-review <feature-id> <--passed|--blocked> [--finding <P0/P1 text>] [--closure|--gateway-b-delta] [--progress <path>]  (legacy)');
   console.error('  cc-nexs record-plan-review <feature-id> <--passed|--blocked|--skipped --reason <text>> [--finding <P0/P1 text>] [--progress <path>]');
   console.error('  cc-nexs amend-plan <feature-id> --ac <id> --path <path> --reason <text> [--target <feature|test-integration>] [--progress <path>]');
   console.error('  cc-nexs record-amendment-review <feature-id> --amendment <id> <--passed|--blocked> [--finding <P0/P1 text>] [--progress <path>]');
   console.error('  cc-nexs start-hotfix <feature-id> [--level <P0|P1|P2|P3>] [--related <feature-id>] [--progress <path>]');
   console.error('  cc-nexs assert-hotfix-candidate <feature-id> [--progress <path>]');
-  console.error('  cc-nexs record-test-verification <feature-id> <--passed|--blocked|--manual-required> --evidence-json <json>... [--attempt <id>] [--progress <path>]');
-  console.error('  cc-nexs record-test-verification <feature-id> --verifier-json <json> --verifier-json <json>... [--confirm-json <json>]... [--attempt <id>] [--progress <path>]');
+  console.error('  cc-nexs record-test-verification <feature-id> <--passed|--blocked|--manual-required> --evidence-json <json>... --attempt <id> [--progress <path>]');
+  console.error('  cc-nexs record-test-verification <feature-id> --verifier-json <json> --verifier-json <json>... [--confirm-json <json>]... --attempt <id> [--progress <path>]');
   console.error('  cc-nexs verify-panel <feature-id> [--runtime <claude|codex|pi>] [--progress <path>]');
-  console.error('  cc-nexs commit-candidate <feature-id> --repo <repository-id> --message <text> --path <path> [--path <path>]');
+  console.error('  cc-nexs commit-candidate <feature-id> --repo <repository-id> --message <text> --path <path> [--path <path>] [--compile-only <caller>]');
   console.error('  cc-nexs dispatch <feature-id> --role <role> [--role <role>] --reason <text> [--difficulty routine|moderate|complex] [--runtime <claude|codex|pi>] [--context <key>]');
   console.error('  cc-nexs dispatch-result <feature-id> --batch <id> --role <role> --outcome succeeded|task-failed|model-unavailable --evidence <text>');
-  console.error('  cc-nexs record-test-verification <feature-id> --shard-json <json> --shard-json <json>... [--attempt <id>] [--progress <path>]');
+  console.error('  cc-nexs record-test-verification <feature-id> --shard-json <json> --shard-json <json>... --attempt <id> [--progress <path>]');
   console.error('  cc-nexs request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--ac <id>] [--path <path>] [--progress <path>]');
   console.error('  cc-nexs release-base <feature-id> [--progress <path>]');
   console.error('  cc-nexs base-preflight <feature-id> [--progress <path>]');

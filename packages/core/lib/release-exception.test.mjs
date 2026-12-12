@@ -12,6 +12,8 @@ const authorization = {
 
 function fixture(mode = 'hotfix') {
   const progress = createProgressV2({ featureId: '1', featureSlug: 'demo', preset: 'preset-standard', mode });
+  if (mode === 'lean') progress.gates.plan = { approved: true, binding: { combined_sha256: 'scope' } };
+  else progress.hotfix = { scope_binding: { hotfix_scope_sha256: 'scope' } };
   const source = { api: 'a'.repeat(40) };
   const fingerprint = candidateFingerprint(source);
   const attempt = {
@@ -19,7 +21,7 @@ function fixture(mode = 'hotfix') {
     pipeline: { id: 'pipeline-1' }, deployment: { environment: 'test' },
     integrations: { api: { sourceCommit: source.api, integrationCommit: 'b'.repeat(40) } },
     environment_revision: { api: 'b'.repeat(40) },
-    verification: { result: 'manual_required', evidence: ['Permission missing'], recorded_at: '2026-09-26T00:00:00Z' },
+    verification: { result: 'manual_required', scope_sha256: 'scope', evidence: ['Permission missing'], recorded_at: '2026-09-26T00:00:00Z' },
   };
   progress.delivery.test.attempts = [attempt];
   progress.local_verification = {
@@ -37,6 +39,7 @@ test('explicit environment exception preserves unverified test and binds exact e
     const attempt = progress.delivery.test.attempts[0];
     const binding = {
       source: attempt.source, candidate_fingerprint: attempt.fingerprint,
+      [mode === 'lean' ? 'plan_binding' : 'hotfix_scope_binding']: 'scope',
       test_attempt: attempt.id, environment_revision: attempt.environment_revision,
       test_exception: createReleaseExceptionBinding(progress, authorization),
     };
@@ -60,6 +63,10 @@ test('exception refuses missing authorization, product failure, incomplete deplo
     (p) => { p.delivery.test.attempts[0].verification.result = 'blocked'; },
     (p) => { p.delivery.test.attempts[0].verification.evidence = []; },
     (p) => { p.events.push({ type: 'delivery.test.verification_blocked', data: { attempt: 'test-release-1' } }); },
+    (p) => { p.delivery.test.target = { environment: 'other' }; },
+    (p) => { p.delivery.test.attempts[0].verification.scope_sha256 = 'outdated'; },
+    (p) => { p.delivery.test.attempts[0].verification.attempt = 'old-attempt'; },
+    (p) => { p.delivery.test.attempts[0].verification.environment_revision = { api: 'other' }; },
     (p) => { p.delivery.test.attempts[0].pipeline = null; },
     (p) => { p.delivery.test.attempts[0].deployment.environment = 'production'; },
     (p) => { p.delivery.test.attempts[0].environment_revision.api = 'other'; },

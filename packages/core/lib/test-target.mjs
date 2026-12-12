@@ -20,7 +20,11 @@ export function switchTestTarget({ cwd, featureId, progressPath, target, authori
     const previous = progress.delivery.test.target || null;
     if (JSON.stringify(previous) === JSON.stringify(target)) return { kind: 'test-target', changed: false, progressFile: context.progressFile };
     const latest = progress.delivery.test.attempts.at(-1);
-    if (latest) latest.invalidated_at = new Date().toISOString();
+    if (latest) {
+      latest.invalidated_at = new Date().toISOString();
+      delete latest.reusable_deployment;
+    }
+    progress.base_sync = null;
     progress.delivery.test.target = structuredClone(target);
     progress.delivery.test.status = 'idle';
     progress.gates.release = { ...progress.gates.release, approved: false };

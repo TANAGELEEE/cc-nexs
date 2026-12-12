@@ -86,6 +86,18 @@ test('Hotfix related BUG uses existing requirements and failed initialization ca
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('Hotfix related feature rejects a renamed directory whose marker still names another requirement', t => {
+  const root = fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const docs = join(root, 'all-docs');
+  writeFileSync(join(docs, 'doc', '09.existing', '.cc-nexs-reservation.json'), JSON.stringify({ feature_id: '09.1' }));
+  git(docs, 'add', 'doc');
+  git(docs, 'commit', '-m', 'Mismatched reservation');
+  git(docs, 'push', 'origin', 'main');
+  assert.throws(() => init(root, ['--related', '9']), /--bug-file/);
+  assert.equal(git(docs, 'branch', '--list', 'hotfix/*'), '');
+});
+
 test('Hotfix initialization rejects symlink and traversal writes without leaving branches', () => {
   const root = fixture();
   try {

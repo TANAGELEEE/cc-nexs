@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { runCcNexsCommand } from './cc-nexs-cli.mjs';
+import { planApprovalBinding } from './plan-contract.mjs';
 import { reviewRequirement } from './review-policy.mjs';
 import { createProgressV2, readProgressV2, writeProgressV2 } from './progress-v2.mjs';
 
@@ -42,6 +43,9 @@ test('commit-candidate commits declared paths from the assigned worktree and rec
     assert.equal(git(code, ['rev-parse', result.candidateRef]), result.commit);
     assert.equal(git(worktree, ['status', '--porcelain']), '?? stray.txt', 'undeclared files stay out of the candidate');
     assert.equal(readProgressV2(file).repositories.code.candidate.ref, result.candidateRef);
+    const unicode = '示例 空格.txt';
+    writeFileSync(join(worktree, unicode), 'example\n');
+    assert.deepEqual(runCcNexsCommand([...args, '--repo', 'code', '--path', unicode], { cwd: root }).staged, [unicode]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -65,12 +69,21 @@ test('Lean risk follows the full candidate diff across repairs, renames and reve
     writeFileSync(join(dir, 'workspace.json'), JSON.stringify({ version: 1, repositories: [{ id: 'api', path: 'api', base_branch: 'main' }] }));
     const file = join(dir, 'progress.json');
     const progress = createProgressV2({ featureId: '01', featureSlug: 'demo', preset: 'preset-standard' });
-    progress.gates.plan = { approved: true, binding: { risk_tier: 'medium' } };
     progress.repositories.api = { branch: 'feature/01-demo', worktree: '.worktrees/01-demo/api', base_commit: base };
     writeProgressV2(file, progress);
     const commit = (...paths) => runCcNexsCommand(['commit-candidate', '01', '--progress', file, '--message', 'fix: demo', '--repo', 'api',
       ...paths.flatMap(path => ['--path', path])], { cwd: root });
     writeFileSync(join(worktree, sensitive), 'after\n');
+    assert.throws(() => commit(sensitive), /has not passed Gateway A/);
+    assert.equal(git(worktree, ['diff', '--cached', '--name-only']), '');
+    writeFileSync(join(dir, 'requirements.md'), '| AC-001 | Update login |\n');
+    writeFileSync(join(dir, 'plan.md'), [
+      '<!-- APPROVAL-SCOPE START -->', '- risk_tier: medium', '- test_delivery.api: deploy',
+      '| T-001 | AC-001 | api | src/auth/login.js app.js login.js | Update login |',
+      '<!-- APPROVAL-SCOPE END -->',
+    ].join('\n'));
+    progress.gates.plan = { approved: true, binding: planApprovalBinding(dir) };
+    writeProgressV2(file, progress);
     commit(sensitive);
     writeFileSync(join(worktree, 'app.js'), 'repair\n');
     assert.deepEqual(commit('app.js').staged, ['app.js']);

@@ -9,24 +9,32 @@ import { planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { assertTestAttemptNotInvalidated, candidateFingerprint, readProgressV2, recordConsolidatedReview, recordPlanReview } from './progress-v2.mjs';
 import { resolveFeatureProgress } from './approval-command.mjs';
-import { hasReviewBlock, readReviewFindings } from './finding-contract.mjs';
+import { verificationScopeHash } from './verification-evidence.mjs';
+import { assertReportedFindings, readReviewFindings } from './finding-contract.mjs';
 import { readReviewerResult, resolveReviewPanel } from './review-panel.mjs';
 import { assertReviewRequired, hasReviewBaseline } from './review-policy.mjs';
 import { detectRuntime } from './runtime-resolver.mjs';
 
 // Every reviewer the Judge lists must have stored its own findings for this round and
 // candidate, on the model the block names.
-function assertReviewerResults(context, round, reviewers, runtime) {
+function assertReviewerResults(context, round, findings, runtime) {
   const fingerprint = candidateFingerprint(context.source);
-  for (const reviewer of reviewers) {
+  const results = [];
+  for (const reviewer of findings.reviewers) {
     const result = readReviewerResult({ workspaceRoot: context.workspaceRoot, featureId: context.progress.feature.id, round, reviewerId: reviewer.id });
     if (!result) {
       throw new Error(`[cc-nexs] reviewer ${reviewer.id} has no stored ${round} result; run it with run-reviewer (CLI) or record it with record-reviewer (native)`);
     }
+    if (result.reviewer !== reviewer.id || result.executor !== reviewer.executor || result.round !== round
+        || result.scope_sha256 !== verificationScopeHash(context.progress)) {
+      throw new Error(`[cc-nexs] reviewer ${reviewer.id} has no matching result for this executor, round and approved scope`);
+    }
+    results.push(result);
     if (result.fingerprint !== fingerprint) throw new Error(`[cc-nexs] reviewer ${reviewer.id}'s stored result is for another candidate`);
     if (result.runtime && result.runtime !== runtime) throw new Error(`[cc-nexs] reviewer ${reviewer.id}'s stored result came from the ${result.runtime} panel, not ${runtime}`);
     if (result.model !== reviewer.model) throw new Error(`[cc-nexs] reviewer ${reviewer.id} ran on ${result.model}, but the review block says ${reviewer.model}`);
   }
+  assertReportedFindings(findings.classified, results);
 }
 
 export function recordLeanReview({
@@ -73,7 +81,7 @@ export function recordLeanReview({
   if (closure && gatewayBDelta) throw new Error('[cc-nexs] review cannot be both closure and Gateway B delta');
   const firstReviewOnRepair = context.progress.mode === 'lean' && !hasReviewBaseline(context.progress)
     && ['LOCAL_REVERIFYING', 'GATEWAY_B_LOCAL_REVERIFYING'].includes(context.progress.state);
-  if (firstReviewOnRepair && (closure || gatewayBDelta)) {
+  if (context.progress.mode === 'lean' && (closure || gatewayBDelta) && !hasReviewBaseline(context.progress)) {
     throw new Error('[cc-nexs] no reviewed baseline exists for this plan; record a consolidated Review before test');
   }
   const expectedStates = context.progress.mode === 'hotfix'
@@ -88,22 +96,18 @@ export function recordLeanReview({
   }
   const localChecks = extractLocalVerificationChecks(scope);
   assertRecordedLocalVerification(context.progress, { source: context.source, fingerprint: candidateFingerprint(context.source), expectedChecks: localChecks });
-  let findings = null;
+  if (!documentFindings) {
+    throw new Error('[cc-nexs] a new Review requires stored panel results; record it with --document-findings');
+  }
   const featureDir = dirname(context.progressFile);
   const document = context.progress.mode === 'hotfix' ? resolveHotfixDocument(context.progress, featureDir) : join(featureDir, 'plan.md');
-  const documentText = readFileSync(document, 'utf8');
-  if (!documentFindings && hasReviewBlock(documentText)) {
-    throw new Error('[cc-nexs] the review document has a `cc-nexs-review` block; record it with --document-findings instead of --passed/--blocked');
-  }
-  if (documentFindings) {
-    const round = gatewayBDelta ? 'gateway-b-delta' : closure ? 'closure' : 'consolidated';
-    const runtime = detectRuntime();
-    const panel = resolveReviewPanel(context.config.mergedReview, runtime);
-    findings = readReviewFindings(documentText, { round, source: context.source, panel, notReproduced });
-    assertReviewerResults(context, round, findings.reviewers, runtime);
-    blockingFindings = findings.blockingFindings;
-    status = blockingFindings.length > 0 ? 'blocked' : 'passed';
-  }
+  const round = gatewayBDelta ? 'gateway-b-delta' : closure ? 'closure' : 'consolidated';
+  const runtime = detectRuntime();
+  const panel = resolveReviewPanel(context.config.mergedReview, runtime);
+  const findings = readReviewFindings(readFileSync(document, 'utf8'), { round, source: context.source, panel, notReproduced });
+  assertReviewerResults(context, round, findings, runtime);
+  blockingFindings = findings.blockingFindings;
+  status = blockingFindings.length > 0 ? 'blocked' : 'passed';
   return recordConsolidatedReview(context.progressFile, {
     source: context.source,
     status,

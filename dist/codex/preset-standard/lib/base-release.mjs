@@ -1,3 +1,6 @@
+import { resolveCliCommand } from './cli-command.mjs';
+import { assertReleaseAcceptance } from './release-evidence.mjs';
+import { assertLeanPaths } from './plan-paths.mjs';
 import { releaseScope } from './release-scope.mjs';
 import { execFileSync } from 'node:child_process';
 import { acquireTestReleaseLock, reclaimTestConflictWorktrees } from './test-release.mjs';
@@ -45,7 +48,6 @@ export function runBaseRelease({ cwd = process.cwd(), featureId, progressPath = 
   const unlock = acquireTestReleaseLock(progressFile);
   try {
     const context = resolveCandidateContext({ cwd, featureId, progressPath: progressFile, includeDocs: false });
-    releaseScope(context.progress, context.progressFile);
     return executeBaseRelease(context);
   } catch (error) {
     persistBaseReleaseFailure(failureContext, mergeState, error);
@@ -54,7 +56,9 @@ export function runBaseRelease({ cwd = process.cwd(), featureId, progressPath = 
 }
 
 function executeBaseRelease(context) {
-  const localChecks = extractLocalVerificationChecks(releaseScope(context.progress, context.progressFile));
+  const scope = releaseScope(context.progress, context.progressFile);
+  for (const item of context.repositories) assertLeanPaths(context.progress, scope, item.id, item.repository.absolute_path, item.sourceCommit);
+  const localChecks = extractLocalVerificationChecks(scope);
   // A tested candidate synced with a moved base carries its evidence, and an approval
   // given before the sync, once Git proves the current candidate is only that merge.
   const carry = provenBaseSyncCarry(context, { expectedChecks: localChecks });
@@ -81,8 +85,8 @@ function executeBaseRelease(context) {
   assertTestAttemptNotInvalidated(testAttempt);
   if (gate.binding.test_exception) {
     assertReleaseExceptionCurrent(context.progress, gate.binding, context.config.mergedReview);
-  } else if (!testAttempt || testAttempt.status !== 'verified' || testAttempt.fingerprint !== testedFingerprint) {
-    throw new Error('[cc-nexs] approved test verification is missing or stale');
+  } else {
+    assertReleaseAcceptance(context.progress, testAttempt, { scope, tested: testedFingerprint, local: currentFingerprint, binding: gate.binding });
   }
   if (Object.keys(testedSource).length !== Object.keys(context.source).length) {
     throw new Error('[cc-nexs] candidate repository set changed after release approval');
@@ -205,22 +209,26 @@ export function preflightBaseRelease({ cwd = process.cwd(), featureId, progressP
   };
 }
 
-export function mergeRequestDriver(config, workspaceRoot) {
-  const driver = config.mergedRelease?.base?.driver;
+function baseDriver(driver, workspaceRoot, operation) {
   if (!driver) return null;
-  return (payload) => JSON.parse(execFileSync(driver.command, driver.args || [], {
-    cwd: workspaceRoot, encoding: 'utf8', timeout: 120000,
-    input: JSON.stringify({ operation: 'ensure_merge_request', ...payload }),
-  }));
+  return (payload) => {
+    const { command, args, env } = resolveCliCommand(driver.command, driver.args || [], {
+      cwd: workspaceRoot, allowPythonLauncher: true,
+    });
+    return JSON.parse(execFileSync(command, args, {
+      cwd: workspaceRoot, encoding: 'utf8', timeout: 120000,
+      env: { ...process.env, ...env },
+      input: JSON.stringify({ ...payload, operation }),
+    }));
+  };
+}
+
+export function mergeRequestDriver(config, workspaceRoot) {
+  return baseDriver(config.mergedRelease?.base?.driver, workspaceRoot, 'ensure_merge_request');
 }
 
 export function integrationVerifyDriver(config, workspaceRoot) {
-  const driver = config.mergedRelease?.base?.verify_driver;
-  if (!driver) return null;
-  return (payload) => JSON.parse(execFileSync(driver.command, driver.args || [], {
-    cwd: workspaceRoot, encoding: 'utf8', timeout: 120000,
-    input: JSON.stringify({ operation: 'verify_base_integration', ...payload }),
-  }));
+  return baseDriver(config.mergedRelease?.base?.verify_driver, workspaceRoot, 'verify_base_integration');
 }
 
 // A rerun must not rewrite what the first integration recorded: the original

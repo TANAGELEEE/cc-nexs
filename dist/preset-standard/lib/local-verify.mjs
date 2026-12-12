@@ -1,12 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { assertLocalCandidateWorktree, resolveCandidateContext } from './candidate-context.mjs';
 import { resolveCliCommand } from './cli-command.mjs';
 import { assertHotfixCandidatePaths } from './hotfix-contract.mjs';
 import { assertCompileChecksNotDeferred, assertRecordedLocalVerification, compileLevelChecks, extractLocalVerificationChecks, validateLocalEvidence } from './local-evidence.mjs';
+import { transitionMarkdown } from './progress-io.mjs';
+import { assertLeanPaths } from './plan-paths.mjs';
 import { releaseScope } from './release-scope.mjs';
 import {
   candidateFingerprint,
@@ -55,6 +57,7 @@ export function runLocalVerification({
   const context = resolveCandidateContext({ cwd, featureId, progressPath });
   const scope = releaseScope(context.progress, context.progressFile);
   if (context.progress.mode === 'hotfix') assertHotfixCandidatePaths(context);
+  else for (const item of context.repositories) assertLeanPaths(context.progress, scope, item.id, item.repository.absolute_path, item.sourceCommit);
   const allowedStates = context.progress.mode === 'hotfix'
     ? ['HOTFIX_IMPLEMENTING', 'HOTFIX_IMPLEMENTED', 'HOTFIX_FIXING', 'HOTFIX_LOCAL_VERIFYING', 'HOTFIX_LOCAL_REVERIFYING']
     : ['BUILD', 'TEST_RELEASE', 'FINAL_QA', 'ACCEPTANCE', 'RELEASE_PENDING_HUMAN', 'IMPLEMENTING', 'REVIEW_FIXING', 'TEST_FIXING', 'GATEWAY_B_FIXING', 'LOCAL_VERIFYING', 'LOCAL_REVERIFYING', 'GATEWAY_B_LOCAL_REVERIFYING'];
@@ -219,6 +222,12 @@ export function runLocalVerification({
 function recordCarry(context, evidence) {
   if (context.progress.mode !== 'lean') return;
   const progress = readProgressV2(context.progressFile);
+  if (progress.state !== context.progress.state && progress.events.at(-1)?.type === 'delivery.test.verification_reopened') {
+    const markdown = join(dirname(context.progressFile), 'progress.md');
+    if (existsSync(markdown)) transitionMarkdown(markdown, {
+      from: context.progress.state, to: progress.state, reason: 'additional checks deferred to test',
+    });
+  }
   if (!isLocalVerificationReadyStatus(progress.local_verification?.status)) return;
   const carry = computeReviewCarry({
     progress,

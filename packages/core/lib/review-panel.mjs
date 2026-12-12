@@ -25,7 +25,8 @@ import { resolveCliCommand } from './cli-command.mjs';
 export { resolveCliCommand } from './cli-command.mjs';
 import { resolveCandidateContext } from './candidate-context.mjs';
 import { candidateFingerprint } from './progress-v2.mjs';
-import { assertReviewRequired } from './review-policy.mjs';
+import { verificationScopeHash } from './verification-evidence.mjs';
+import { assertReviewRequired, hasReviewBaseline } from './review-policy.mjs';
 import { detectRuntime } from './runtime-resolver.mjs';
 import { taskFilesDir } from './verify-artifacts.mjs';
 
@@ -234,7 +235,7 @@ function resultFile(workspaceRoot, featureId, round, reviewerId) {
   return join(reviewRunDir(workspaceRoot, featureId, round, reviewerId), 'result.json');
 }
 
-export function writeReviewerResult({ workspaceRoot, featureId, round, reviewer, model, source, findings, runtime = detectRuntime() }) {
+export function writeReviewerResult({ workspaceRoot, featureId, round, reviewer, model, source, findings, scopeHash, runtime = detectRuntime() }) {
   if (!Array.isArray(findings)) throw new Error('[cc-nexs] reviewer findings must be an array');
   if (typeof model !== 'string' || !model.trim()) throw new Error(`[cc-nexs] record the model reviewer ${reviewer.id} ran on`);
   const file = resultFile(workspaceRoot, featureId, round, reviewer.id);
@@ -246,6 +247,7 @@ export function writeReviewerResult({ workspaceRoot, featureId, round, reviewer,
     runtime,
     round,
     fingerprint: candidateFingerprint(source),
+    scope_sha256: scopeHash,
     source,
     findings,
     recorded_at: new Date().toISOString(),
@@ -263,7 +265,7 @@ export function readReviewerResult({ workspaceRoot, featureId, round, reviewerId
 // Runs one CLI reviewer in the workspace and stores its findings. A reviewer that
 // changed any candidate worktree is discarded: its findings no longer describe the
 // candidate, and the change has to be looked at by a person.
-export function runCliReviewer({ workspaceRoot, featureId, round, reviewer, briefFile, source, worktrees, spawn = spawnSync, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, runtime = detectRuntime(), platform = process.platform }) {
+export function runCliReviewer({ workspaceRoot, featureId, round, reviewer, briefFile, source, scopeHash, worktrees, spawn = spawnSync, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, runtime = detectRuntime(), platform = process.platform }) {
   if (reviewer.executor === 'native') throw new Error(`[cc-nexs] ${reviewer.id} is a native reviewer; dispatch it as a subagent and record it with record-reviewer`);
   if (!existsSync(briefFile)) throw new Error(`[cc-nexs] review brief not found: ${briefFile}`);
   const runDir = reviewRunDir(workspaceRoot, featureId, round, reviewer.id);
@@ -289,12 +291,15 @@ export function runCliReviewer({ workspaceRoot, featureId, round, reviewer, brie
   });
   const findings = extractFindings(parsed.text);
   const model = parsed.model || reviewer.model || `${reviewer.executor} default`;
-  return writeReviewerResult({ workspaceRoot, featureId, round, reviewer, model, source, findings, runtime });
+  return writeReviewerResult({ workspaceRoot, featureId, round, reviewer, model, source, findings, scopeHash, runtime });
 }
 
-function panelContext({ cwd, featureId, progressPath, runtime }) {
+function panelContext({ cwd, featureId, progressPath, runtime, roundName }) {
   const context = resolveCandidateContext({ cwd, featureId, progressPath });
   assertReviewRequired(context.progress, context.config.mergedReview);
+  if (context.progress.mode === 'lean' && round(roundName) !== 'consolidated' && !hasReviewBaseline(context.progress)) {
+    throw new Error('[cc-nexs] no reviewed baseline exists for this plan; run a consolidated Review');
+  }
   return { context, runtime, panel: resolveReviewPanel(context.config.mergedReview, runtime), featureKey: String(context.progress.feature.id) };
 }
 
@@ -317,7 +322,7 @@ function candidateWorktrees(context) {
 // What the Orchestrator needs to run a round: who reviews, on which model, the role
 // and rule files and skills every brief points at, and what has been stored so far.
 export function reviewPanelStatus({ cwd = process.cwd(), featureId, progressPath = null, runtime = detectRuntime(), round: roundName } = {}) {
-  const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime });
+  const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime, roundName });
   const reviewRound = round(roundName);
   const role = context.progress.mode === 'hotfix' ? 'hotfix-reviewer' : 'lean-reviewer';
   const roleFile = [context.config.presetRoot, bundledPresetRoot(), PLUGIN_ROOT]
@@ -336,7 +341,8 @@ export function reviewPanelStatus({ cwd = process.cwd(), featureId, progressPath
     },
     reviewers: (reviewRound === 'consolidated' ? panel : panel.slice(0, 1)).map((reviewer) => {
       const stored = readReviewerResult({ workspaceRoot: context.workspaceRoot, featureId: featureKey, round: reviewRound, reviewerId: reviewer.id });
-      const current = stored?.fingerprint === candidateFingerprint(context.source);
+      const current = stored?.fingerprint === candidateFingerprint(context.source) && stored.runtime === runtime
+        && stored.scope_sha256 === verificationScopeHash(context.progress) && stored.executor === reviewer.executor;
       return {
         id: reviewer.id,
         executor: reviewer.executor,
@@ -350,11 +356,11 @@ export function reviewPanelStatus({ cwd = process.cwd(), featureId, progressPath
 }
 
 export function runPanelReviewer({ cwd = process.cwd(), featureId, progressPath = null, runtime = detectRuntime(), reviewerId, round: roundName, briefFile } = {}) {
-  const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime });
+  const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime, roundName });
   const reviewer = member(panel, reviewerId);
   if (!briefFile) throw new Error('[cc-nexs] run-reviewer requires --brief <file>');
   const { file, record } = runCliReviewer({
-    workspaceRoot: context.workspaceRoot, featureId: featureKey, round: round(roundName), reviewer,
+    workspaceRoot: context.workspaceRoot, featureId: featureKey, round: round(roundName), scopeHash: verificationScopeHash(context.progress), reviewer,
     briefFile: resolve(cwd, briefFile), source: context.source, worktrees: candidateWorktrees(context),
     timeoutSeconds: reviewer.timeout_seconds ?? DEFAULT_TIMEOUT_SECONDS, runtime,
   });
@@ -364,7 +370,7 @@ export function runPanelReviewer({ cwd = process.cwd(), featureId, progressPath 
 // A native reviewer's reply, saved by the Orchestrator. CLI reviewers store their own
 // results through run-reviewer, so they cannot be recorded by hand.
 export function recordPanelReviewer({ cwd = process.cwd(), featureId, progressPath = null, runtime = detectRuntime(), reviewerId, round: roundName, model, findingsFile } = {}) {
-  const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime });
+  const { context, panel, featureKey } = panelContext({ cwd, featureId, progressPath, runtime, roundName });
   const reviewer = member(panel, reviewerId);
   if (reviewer.executor !== 'native') throw new Error(`[cc-nexs] ${reviewer.id} is a ${reviewer.executor} reviewer; run it with run-reviewer`);
   if (!findingsFile) throw new Error('[cc-nexs] record-reviewer requires --findings-file <file>');
@@ -372,7 +378,7 @@ export function recordPanelReviewer({ cwd = process.cwd(), featureId, progressPa
   let findings;
   try { const parsed = JSON.parse(text); findings = Array.isArray(parsed) ? parsed : extractFindings(text); } catch { findings = extractFindings(text); }
   const { file, record } = writeReviewerResult({
-    workspaceRoot: context.workspaceRoot, featureId: featureKey, round: round(roundName), reviewer, model, source: context.source, findings, runtime,
+    workspaceRoot: context.workspaceRoot, featureId: featureKey, round: round(roundName), scopeHash: verificationScopeHash(context.progress), reviewer, model, source: context.source, findings, runtime,
   });
   return { kind: 'reviewer-result', reviewer: record.reviewer, executor: record.executor, model: record.model, findings: record.findings.length, file };
 }

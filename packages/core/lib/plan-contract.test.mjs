@@ -140,7 +140,7 @@ test('ACs need a task and at least one planned evidence source, with both gates 
     writeFileSync(join(root, 'plan.md'), ['<!-- APPROVAL-SCOPE START -->', '| T-001 | AC-001, AC-002 |', ...rows, '<!-- APPROVAL-SCOPE END -->'].join('\n'));
     return assertRequirementTraceability(root);
   };
-  const local = '| LV-001 | AC-001 |';
+  const local = '| Check | AC | Command |\n|---|---|---|\n| LV-001 | AC-001 | npm test |';
   const test = '| TV-003a | AC-002 |';
   assert.deepEqual(check(local, test), ['AC-001', 'AC-002']);
   assert.throws(() => check(local, test, test), /duplicate LV or TV/);

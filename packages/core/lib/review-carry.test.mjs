@@ -30,7 +30,7 @@ function fixture() {
   return { repo, base, reviewed };
 }
 
-const progressFor = (reviewed, { status = 'blocked', blocking = [{ id: 'F-1', summary: 'P1: F-1' }], plan = 'plan-a' } = {}) => ({
+const progressFor = (reviewed, { status = 'blocked', blocking = [{ id: 'F-1', summary: 'P1: F-1', repository: 'web', location: 'web/src/app.ts:1', command: 'npm test' }], plan = 'plan-a' } = {}) => ({
   mode: 'lean',
   state: 'LOCAL_REVERIFYING',
   gates: { plan: { binding: { combined_sha256: 'plan-a', risk_tier: 'high' } } },
@@ -51,7 +51,7 @@ test('a repair with passing finding checks and no sensitive change carries the R
     assert.deepEqual(carry.sensitive_paths, []);
     assert.deepEqual(carry.unresolved_findings, []);
     progress.review.carry = carry;
-    progress.local_verification = { candidate_fingerprint: 'repaired' };
+    progress.local_verification = { candidate_fingerprint: 'repaired', attempts: [{ fingerprint: 'repaired', evidence: [passed('F-1')] }] };
     assert.equal(reviewCarried(progress, 'repaired'), true);
     assert.equal(reviewCarried(progress, 'other'), false);
     assert.equal(reviewSatisfied(progress, 'repaired', { required: true, reasons: [] }), true);
@@ -101,4 +101,28 @@ test('no carry without a baseline for the current plan, and a repository the Rev
     const carry = computeReviewCarry({ progress: progressFor(reviewed, { status: 'passed', blocking: [] }), repositories: extra, fingerprint: 'r' });
     assert.deepEqual(carry.sensitive_paths, ['api:* (not in the reviewed candidate)']);
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('a multi-repository repair uses fresh proof from the repository and command in the baseline', t => {
+  const { repo, reviewed } = fixture();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const repaired = commitFile(repo, 'src/app.ts', 'v2\n', 'fix');
+  const progress = progressFor(reviewed);
+  progress.review_baseline.source.api = reviewed;
+  const repos = repositories(repo, repaired);
+  repos.push({ ...repos[0], id: 'api', sourceCommit: reviewed });
+  const prove = row => computeReviewCarry({ progress, repositories: repos, fingerprint: 'new', evidence: [row] });
+  const proof = { ...passed('F-1'), repository: 'web' };
+  for (const change of [{ repository: undefined }, { repository: 'api' }, { command: 'true' }, { location: 'other' }, { exit_code: 1 }]) {
+    assert.deepEqual(prove({ ...proof, ...change }).unresolved_findings, ['F-1']);
+  }
+  progress.review.carry = prove(proof);
+  progress.local_verification = { attempts: [{ fingerprint: 'new', evidence: [proof] }] };
+  assert.equal(reviewCarried(progress, 'new'), true);
+  proof.repository = 'api';
+  assert.equal(reviewCarried(progress, 'new'), false);
+  proof.repository = 'web';
+  delete progress.review_baseline.blocking[0].command;
+  assert.deepEqual(prove(proof).unresolved_findings, ['F-1']);
+  assert.equal(reviewCarried(progress, 'new'), false);
 });

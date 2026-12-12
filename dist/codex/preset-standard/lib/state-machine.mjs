@@ -13,6 +13,7 @@ const REVIEWS = [
   ['HOTFIX_REVIEWING', 'PARSE_HOTFIX_REVIEW', 'HOTFIX_REVIEW_BLOCKED', 'consolidated'],
   ['HOTFIX_DELTA_REVIEW', 'PARSE_HOTFIX_DELTA_REVIEW', 'HOTFIX_DELTA_REVIEW_BLOCKED', 'closure'],
 ];
+const LEAN_DELTA_STATES = new Set(['REVIEW_CLOSURE', 'PARSE_REVIEW_CLOSURE', 'GATEWAY_B_DELTA_REVIEW', 'PARSE_GATEWAY_B_DELTA_REVIEW']);
 export const REVIEW_STATES = new Set(REVIEWS.flatMap(([active, parse]) => [active, parse]));
 
 function nextReviewStep(state, review = {}) {
@@ -82,6 +83,15 @@ export function nextStep({
   mode = 'lean',
 }) {
   if (!['lean', 'hotfix'].includes(mode)) throw new Error(`[cc-nexs] unsupported mode: ${mode}`);
+  if (mode === 'lean' && workflow.plan_approved && workflow.amendment) {
+    if (workflow.amendment.status === 'pending_review') {
+      return { next: state, role: enabledRoles.includes('lean-plan-reviewer') ? 'lean-plan-reviewer' : null, action: 'review_amendment' };
+    }
+    if (workflow.amendment.status === 'blocked') return { next: state, role: null, action: 'request_scope_change', stop: true };
+  }
+  if (mode === 'lean' && LEAN_DELTA_STATES.has(state) && workflow.review?.has_baseline === false) {
+    return { next: 'CONSOLIDATED_REVIEW', role: null, action: 'continue' };
+  }
   if (REVIEW_STATES.has(state)) return nextReviewStep(state, workflow.review);
   const local = workflow.local_verification;
   if (local && Object.hasOwn(local, 'status')) {
@@ -275,7 +285,8 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
   }
   if (state === 'TEST_VERIFY_FAILED') {
     for (const [bug, attempts] of Object.entries(counters.fix_per_bug || {})) {
-      if (attempts >= thresholds.fix_per_bug) {
+      // The first failure opens the first repair, just as in Hotfix.
+      if (attempts > thresholds.fix_per_bug) {
         return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'fix', bug, stop: true };
       }
     }
@@ -506,9 +517,10 @@ const HOTFIX_OUTCOMES = {
 
 // Whether `advance` may move a task from `from` to `to` without a recovery authorization.
 // Escalating to HUMAN_INTERVENTION is always allowed; leaving it is a human decision.
-export function isAllowedTransition({ mode, from, to, next, reviewRequired = true }) {
+export function isAllowedTransition({ mode, from, to, next, reviewRequired = true, hasBaseline = false }) {
   if (to === 'HUMAN_INTERVENTION') return true;
   if (from === 'HUMAN_INTERVENTION') return false;
+  if (mode === 'lean' && LEAN_DELTA_STATES.has(to) && !hasBaseline) return false;
   if (to === next) return true;
   if (REVIEW_STATES.has(from)) return false;
   // An alternate outcome must never manufacture a gate, a verification pass

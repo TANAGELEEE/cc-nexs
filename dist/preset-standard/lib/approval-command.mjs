@@ -1,3 +1,6 @@
+import { sameFeatureId } from './feature-reservation.mjs';
+import { assertReleaseAcceptance } from './release-evidence.mjs';
+import { assertLeanPaths, taskPaths } from './plan-paths.mjs';
 import { releaseScope } from './release-scope.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -5,12 +8,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 
 import { transitionState } from './progress-io.mjs';
 import { approveProgressGate, assertTestAttemptNotInvalidated, readProgressV2 } from './progress-v2.mjs';
-import { assertHotfixScopeCurrent, extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs';
-import { assertPlanApprovalCurrent, assertRequirementTraceability, extractApprovalScope, planApprovalBinding, sensitivePlanPaths } from './plan-contract.mjs';
+import { resolveHotfixDocument } from './hotfix-contract.mjs';
+import { assertRequirementTraceability, extractApprovalScope, planApprovalBinding, sensitivePlanPaths } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { syncHotfixChangeStatuses, syncPlanChangeStatuses } from './release-change-docs.mjs';
 import { loadWorkspaceConfig } from './config-loader.mjs';
-import { createReleaseExceptionBinding } from './release-exception.mjs';
+import { assertReleaseExceptionCurrent, createReleaseExceptionBinding } from './release-exception.mjs';
 import { findWorkspaceRoot, loadCandidateConfig, resolveCandidateContext } from './candidate-context.mjs';
 import { provenBaseSyncCarry } from './base-sync-carry.mjs';
 import { reviewRequirement, reviewSatisfied } from './review-policy.mjs';
@@ -77,6 +80,8 @@ export function approveFeatureGate({
     binding.test_targets = assertLeanTestDeliveryContract({ binding, progress: before, progressFile });
     binding.delivery_contract_version = 2;
     assertRequirementTraceability(dirname(progressFile));
+    const scope = extractApprovalScope(readFileSync(join(dirname(progressFile), 'plan.md'), 'utf8'));
+    taskPaths(scope, Object.keys(binding.test_delivery), { strict: true });
     if (before.plan_review?.plan_sha256 !== binding.combined_sha256) {
       throw new Error('[cc-nexs] Gateway A requires a recorded disposition for the current plan; run /cc-nexs:plan <id> to review it or record an eligible skip');
     }
@@ -100,14 +105,24 @@ export function approveFeatureGate({
     if (!recoverableTestState && before.state !== pendingState && !(testException && before.state === manualState)) {
       const existing = before.gates.release;
       if (existing?.approved) {
-        assertTestAttemptNotInvalidated(before.delivery?.test?.attempts?.find((item) => item.id === existing.binding?.test_attempt));
-        const localChecks = extractLocalVerificationChecks(releaseScope(before, progressFile));
-        assertRecordedLocalVerification(before, { source: existing.binding?.source, fingerprint: existing.binding?.candidate_fingerprint, expectedChecks: localChecks });
+        const { binding } = existing;
+        const attempt = before.delivery?.test?.attempts?.find(item => item.id === binding?.test_attempt);
+        assertTestAttemptNotInvalidated(attempt);
+        const scope = releaseScope(before, progressFile);
+        const local = binding?.candidate_fingerprint;
+        if (before.state !== 'COMPLETE') assertReleaseCandidateRefsCurrent({ progress: before, progressFile, scope, source: binding?.source });
+        assertRecordedLocalVerification(before, { source: binding?.source, fingerprint: local, expectedChecks: extractLocalVerificationChecks(scope) });
+        if (binding.test_exception) {
+          assertReleaseExceptionCurrent(before, binding, loadCandidateConfig(findWorkspaceRoot(cwd, progressFile)).mergedReview);
+        } else {
+          assertReleaseAcceptance(before, attempt, { scope, tested: binding.base_sync?.from_fingerprint || local, local, binding });
+        }
         return approvalResult({ progressFile, progress: before, gate, approval: existing, alreadyApproved: true });
       }
       throw new Error(`release gate requires ${pendingState}, found ${before.state}`);
     }
-    const localChecks = extractLocalVerificationChecks(releaseScope(before, progressFile));
+    const scope = releaseScope(before, progressFile);
+    const localChecks = extractLocalVerificationChecks(scope);
     // A tested candidate synced with a moved base and built locally carries its test
     // evidence and Review to the synced candidate, which is what gets approved.
     const carry = !testException && before.base_sync ? provenBaseSyncCarry(resolveCandidateContext({ cwd, featureId, progressPath: progressFile }), { expectedChecks: localChecks }) : null;
@@ -119,8 +134,9 @@ export function approveFeatureGate({
       throw new Error('[cc-nexs] release approval requires a verified test release attempt');
     }
     const candidate = carry ? { source: carry.to_source, fingerprint: carry.to_fingerprint } : { source: attempt.source, fingerprint: attempt.fingerprint };
-    const baseTargets = assertReleaseCandidateRefsCurrent({ progress: before, progressFile, attempt: { source: candidate.source } });
+    const baseTargets = assertReleaseCandidateRefsCurrent({ progress: before, progressFile, scope, source: candidate.source });
     assertRecordedLocalVerification(before, { source: candidate.source, fingerprint: candidate.fingerprint, expectedChecks: localChecks });
+    if (!exceptionBinding) assertReleaseAcceptance(before, attempt, { scope, tested: attempt.fingerprint, local: candidate.fingerprint });
     const reviewNeed = reviewRequirement(before, reviewConfig);
     const reviewedProgress = carry ? { ...before, review: carry.review || {} } : before;
     if (!reviewSatisfied(reviewedProgress, attempt.fingerprint, reviewNeed)) {
@@ -174,6 +190,10 @@ function assertAutoPlanEligible({ binding, progress, progressFile, approver }) {
   if (binding.delivery_lane !== 'fast-track') reasons.push(`delivery_lane is ${binding.delivery_lane}, not fast-track`);
   if (!['low', 'medium'].includes(binding.risk_tier)) reasons.push(`risk_tier is ${binding.risk_tier}, not low or medium`);
   if (!['passed', 'skipped'].includes(progress.plan_review?.status)) reasons.push(`plan review is ${progress.plan_review?.status || 'missing'}`);
+  // A legacy skip could overwrite the last blocking verdict in plan_review.
+  const prior = progress.events.findLast(event => event.type === 'gate.release.change_requested.scope'
+    || (event.type === 'plan.reviewed' && event.data.status !== 'skipped'));
+  if (progress.plan_review?.status === 'skipped' && prior?.data.status === 'blocked') reasons.push('unresolved blocking plan review');
   const sensitive = sensitivePlanPaths(readFileSync(join(reqDir, 'plan.md'), 'utf8'));
   if (sensitive.length > 0) reasons.push(`task paths need human review: ${sensitive.join(', ')}`);
   if (reasons.length > 0) {
@@ -226,12 +246,12 @@ function assertLeanTestDeliveryContract({ binding, progress, progressFile }) {
   ]));
 }
 
-function assertReleaseCandidateRefsCurrent({ progress, progressFile, attempt }) {
+function assertReleaseCandidateRefsCurrent({ progress, progressFile, scope, source }) {
   const workspaceRoot = findWorkspaceConfigRoot(dirname(progressFile));
   const workspace = loadWorkspaceConfig({ projectRoot: workspaceRoot });
   const workspaceById = new Map(workspace.repositories.map((repository) => [repository.id, repository]));
   const baseTargets = {};
-  for (const [repository, testedCommit] of Object.entries(attempt.source || {})) {
+  for (const [repository, testedCommit] of Object.entries(source || {})) {
     const configured = workspaceById.get(repository);
     const assignment = progress.repositories?.[repository];
     const candidateRef = assignment?.candidate?.ref;
@@ -253,6 +273,7 @@ function assertReleaseCandidateRefsCurrent({ progress, progressFile, attempt }) 
     if (currentCommit !== testedCommit) {
       throw new Error(`[cc-nexs] release approval candidate ref moved after test verification for ${repository}`);
     }
+    assertLeanPaths(progress, scope, repository, configured.absolute_path, currentCommit);
     baseTargets[repository] = configured.base_branch;
   }
   return baseTargets;
@@ -340,12 +361,6 @@ function approvalResult({ progressFile, progress, gate, approval, alreadyApprove
     alreadyApproved,
     progressFile,
   };
-}
-
-function sameFeatureId(left, right) {
-  const a = String(left);
-  const b = String(right);
-  return /^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) === Number(b) : a === b;
 }
 
 function resolveGitApprover(cwd) {

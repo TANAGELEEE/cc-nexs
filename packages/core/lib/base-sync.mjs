@@ -6,11 +6,10 @@ import { candidateDiff, prepareFeatureForMerge } from './git-custodian.mjs';
 import { gitIdentityEnv, resolveGitIdentity } from './git-identity.mjs';
 import { acquireTestReleaseLock } from './test-release.mjs';
 import { appendProgressEvent, readProgressV2, recordRepositoryCandidatePrepared } from './progress-v2.mjs';
+import { assertLeanPaths } from './plan-paths.mjs';
+import { releaseScope } from './release-scope.mjs';
+import { changesOutsideConflicts } from './git-paths.mjs';
 import { captureBaseSyncCarry, completeBaseSyncCarry, recordBaseSyncCarry } from './base-sync-carry.mjs';
-
-function syncedSource(options) {
-  return resolveCandidateContext(options).source;
-}
 
 const git = (cwd, args, env = process.env) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim();
 
@@ -52,7 +51,7 @@ export function finishBaseSync({ cwd = process.cwd(), featureId, progressPath = 
       // Staging clears the unmerged state even with markers left, so check content first.
       const unresolved = staged.filter((path) => hasConflictMarkers(join(worktree, path)));
       if (unresolved.length) throw new Error(`[cc-nexs] unresolved conflicts remain in ${item.repository}: ${unresolved.join(', ')}`);
-      git(worktree, ['add', '--', ...staged]);
+      git(worktree, ['--literal-pathspecs', 'add', '--', ...staged]);
       unresolved.push(...git(worktree, ['diff', '--name-only', '--diff-filter=U']).split('\n').filter(Boolean));
       if (unresolved.length) throw new Error(`[cc-nexs] unresolved conflicts remain in ${item.repository}: ${unresolved.join(', ')}`);
       const unstaged = [
@@ -60,6 +59,11 @@ export function finishBaseSync({ cwd = process.cwd(), featureId, progressPath = 
         ...git(worktree, ['ls-files', '--others', '--exclude-standard']).split('\n'),
       ].filter(Boolean);
       if (unstaged.length) throw new Error(`[cc-nexs] ${item.repository} has changes outside the resolution (${unstaged.join(', ')}); name them with --path ${item.repository}:<path> or revert them`);
+      const tree = git(worktree, ['write-tree']);
+      const outside = changesOutsideConflicts(worktree, item.oldHead, item.baseCommit, tree);
+      const undeclared = outside.filter(path => !staged.includes(path));
+      if (undeclared.length) throw new Error(`[cc-nexs] ${item.repository} has staged changes outside the resolution (${undeclared.join(', ')}); separate them or name the approved paths with --path for fresh verification`);
+      if (progress.mode === 'lean') assertLeanPaths(progress, releaseScope(progress, context.progressFile), item.repository, worktree, tree, { base: item.baseCommit });
       git(worktree, ['commit', '--no-edit'], gitIdentityEnv(resolveGitIdentity(target.repository.absolute_path)));
       const head = git(worktree, ['rev-parse', 'HEAD']);
       const parents = git(worktree, ['show', '-s', '--format=%P', 'HEAD']).split(' ');
@@ -70,9 +74,9 @@ export function finishBaseSync({ cwd = process.cwd(), featureId, progressPath = 
         staged,
         ...candidateDiff(target.repository.absolute_path, item.baseCommit, head),
       });
-      results.push({ repository: item.repository, head, resolved: staged });
+      results.push({ repository: item.repository, head, resolved: staged, outside_conflicts: outside });
     }
-    if (readProgressV2(context.progressFile).base_sync) completeBaseSyncCarry(context.progressFile, syncedSource({ cwd, featureId, progressPath }));
+    if (readProgressV2(context.progressFile).base_sync) completeBaseSyncCarry(context.progressFile, resolveCandidateContext({ cwd, featureId, progressPath }));
     return { kind: 'base-sync-finished', state: readProgressV2(context.progressFile).state, results, progressFile: context.progressFile };
   } finally { unlock(); }
 }
@@ -119,7 +123,7 @@ export function syncReleaseBase(options) {
     }
     const conflicts = results.some(item => item.status === 'conflicts');
     recordBaseSyncCarry(context.progressFile, carry);
-    if (carry && !conflicts) completeBaseSyncCarry(context.progressFile, syncedSource(options));
+    if (carry && !conflicts) completeBaseSyncCarry(context.progressFile, resolveCandidateContext(options));
     const state = progress.mode === 'hotfix'
       ? (conflicts ? 'HOTFIX_FIXING' : 'HOTFIX_LOCAL_VERIFYING')
       : (conflicts ? 'IMPLEMENTING' : 'LOCAL_VERIFYING');

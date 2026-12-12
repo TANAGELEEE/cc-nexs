@@ -11,7 +11,7 @@ import { loadWorkspaceConfig } from './config-loader.mjs';
 import { commitCandidate } from './git-custodian.mjs';
 import { readProgressV2 } from './progress-v2.mjs';
 
-export function commitTaskCandidate({ cwd = process.cwd(), featureId, progressPath = null, repositoryId, paths = [], message } = {}) {
+export function commitTaskCandidate({ cwd = process.cwd(), featureId, progressPath = null, repositoryId, paths = [], compileOnly = [], message } = {}) {
   if (!repositoryId) throw new Error('[cc-nexs] commit-candidate requires --repo <repository-id>');
   if (!message?.trim()) throw new Error('[cc-nexs] commit-candidate requires --message');
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
@@ -29,7 +29,7 @@ export function commitTaskCandidate({ cwd = process.cwd(), featureId, progressPa
   const featureKey = progress.mode === 'hotfix' ? String(progress.feature.id) : `${progress.feature.id}-${progress.feature.slug}`;
   const result = commitCandidate({
     repositoryId, repo: repository.absolute_path, worktree: resolve(root, assignment.worktree), branch: assignment.branch,
-    featureKey, paths, message: message.trim(), progressFile,
+    featureKey, paths: [...new Set([...paths, ...compileOnly])], compileOnly, message: message.trim(), progressFile,
   });
   return { kind: 'candidate-commit', feature: progress.feature, repository: repositoryId, ...result };
 }

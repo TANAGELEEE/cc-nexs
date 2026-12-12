@@ -4,7 +4,9 @@ import { relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 
+import { currentAmendments, unresolvedAmendment } from './plan-paths.mjs';
 import { jsonValuesEqual } from './canonical-json.mjs';
+import { assertVerificationIdentity, verificationDecisions, verificationScopeHash } from './verification-evidence.mjs';
 import { runtimeIdentity } from './runtime-identity.mjs';
 import { assertRecordedLocalVerification, validateLocalEvidence } from './local-evidence.mjs';
 
@@ -154,7 +156,7 @@ export function assertTestAttemptNotInvalidated(attempt) {
   }
 }
 
-function assertCandidateMutationAllowed(progress) {
+export function assertCandidateMutationAllowed(progress) {
   if (['running', 'deploying', 'awaiting_receipt'].includes(progress.delivery?.test?.status)) {
     throw new Error('[cc-nexs] cannot update a repository candidate while test release is running or deploying');
   }
@@ -170,12 +172,44 @@ export function appendMutationEvent(progress, { type, actor, data }) {
   return timestamp;
 }
 
+// The acceptance contract can change without a code change. Keep the old
+// verdict in history, but never attach it to the new scope. An unchanged
+// deployment may be observed again without pushing or starting CI again.
+export function retireAcceptance(progress, reason) {
+  const test = requireDelivery(progress).test;
+  const latest = test.attempts.at(-1);
+  if (latest && !latest.invalidated_at) {
+    latest.invalidated_at = new Date().toISOString();
+    latest.invalidation_reason = reason;
+    if (latest.status === 'verified') latest.reusable_deployment = true;
+  }
+  test.status = 'idle';
+  progress.base_sync = null;
+  progress.gates.release = { approved: false, binding: null };
+}
+
+function sameDeployment(previous, { fingerprint, environment, target, deployTargets }) {
+  if (!previous?.reusable_deployment || !previous.invalidated_at || previous.status !== 'verified'
+      || previous.fingerprint !== fingerprint || !previous.environment_revision || !previous.pipeline
+      || previous.deployment?.environment !== environment || !jsonValuesEqual(previous.target, target)
+      || !deployTargets || !Object.keys(deployTargets).length) return false;
+  const integrations = previous.integrations || {};
+  return Object.keys(integrations).length === Object.keys(deployTargets).length
+    && Object.entries(deployTargets).every(([id, branch]) => {
+      const integration = integrations[id];
+      return integration?.targetBranch === branch && integration.sourceCommit === previous.source[id]
+        && integration.integrationCommit && deploymentContainsIntegration(previous.environment_revision[id],
+          previous.environment_revision_proof?.[id], integration.integrationCommit);
+    });
+}
+
 export function beginTestRelease(file, {
   source,
   actor = 'release-controller',
   retry = false,
   environment = 'test',
   target = null,
+  deployTargets = null,
   expectedRevision = null,
 } = {}) {
   if (!source || Object.keys(source).length === 0) throw new Error('[cc-nexs] test release source is required');
@@ -186,6 +220,9 @@ export function beginTestRelease(file, {
   const testDelivery = requireDelivery(progress).test;
   const fingerprint = releaseFingerprint(source);
   const previous = testDelivery.attempts.at(-1);
+  const scope = verificationScopeHash(progress);
+  if (previous?.status === 'verified' && !previous.invalidated_at && scope
+      && previous.verification?.scope_sha256 !== scope) retireAcceptance(progress, 'acceptance scope changed');
   if (previous?.fingerprint === fingerprint && previous.invalidated_at == null) {
     if ((previous.environment || 'test') !== environment || JSON.stringify(previous.target || null) !== JSON.stringify(target)) throw new Error('[cc-nexs] test target changed; use switch-test-target');
     if (['deploying', 'awaiting_receipt'].includes(previous.status) && retry) {
@@ -216,13 +253,23 @@ export function beginTestRelease(file, {
     started_at: new Date().toISOString(),
     completed_at: null,
   };
+  if (scope) attempt.scope_sha256 = scope;
+  const reused = sameDeployment(previous, { fingerprint, environment, target, deployTargets });
+  if (reused) {
+    for (const key of ['integrations', 'pipeline', 'deployment', 'environment_revision', 'environment_revision_proof']) {
+      attempt[key] = structuredClone(previous[key]);
+    }
+    attempt.status = 'succeeded';
+    attempt.deployment_from = previous.id;
+    attempt.completed_at = attempt.started_at;
+  }
   testDelivery.attempts.push(attempt);
-  testDelivery.status = 'running';
+  testDelivery.status = attempt.status;
   appendMutationEvent(progress, {
-    type: 'delivery.test.started', actor, data: { attempt: attempt.id, round, fingerprint, source },
+    type: 'delivery.test.started', actor, data: { attempt: attempt.id, round, fingerprint, source, ...(reused && { deployment_from: previous.id }) },
   });
   writeProgressV2(file, progress);
-  return { progress, attempt, reused: false };
+  return { progress, attempt, reused };
 }
 
 export function recordTestIntegration(file, {
@@ -338,6 +385,8 @@ export function recordTestVerification(file, {
   evidence = [],
   actor = 'verifier',
   coverage = null,
+  models = null,
+  runtime = null,
   expectedRevision = null,
 } = {}) {
   if (!['passed', 'blocked', 'manual_required'].includes(result)) {
@@ -352,16 +401,25 @@ export function recordTestVerification(file, {
     throw new Error('[cc-nexs] only the latest test release attempt may be verified');
   }
   if (expectedRevision !== null && progress.revision !== expectedRevision) throw new Error('[cc-nexs] stale progress revision while recording test verification');
+  const scopeHash = verificationScopeHash(progress);
+  if (attempt.scope_sha256 && attempt.scope_sha256 !== scopeHash) throw new Error('[cc-nexs] verification attempt belongs to a different scope');
+  assertVerificationIdentity(attempt, evidence, scopeHash);
   const previousResult = attempt.verification?.result || null;
   const duplicateBlocked = result === 'blocked' && previousResult === 'blocked' && attempt.status === 'failed';
   if (!['succeeded', 'deployed_needs_manual_verification'].includes(attempt.status) && !duplicateBlocked) {
     throw new Error(`[cc-nexs] test release attempt must be deployed before verification, found ${attempt.status}`);
   }
   if (result === 'passed') assertDeferredChecksClosed(progress, attempt, evidence);
-  attempt.verification = { result, evidence, recorded_at: new Date().toISOString() };
-  const scopeHash = progress.mode === 'hotfix' ? progress.hotfix?.scope_binding?.hotfix_scope_sha256 : progress.gates?.plan?.binding?.combined_sha256;
+  attempt.verification = {
+    result, evidence, attempt: attemptId, environment_revision: attempt.environment_revision,
+    ...(models && { models, runtime }), recorded_at: new Date().toISOString(),
+  };
   if (scopeHash) attempt.verification.scope_sha256 = scopeHash;
-  if (coverage) attempt.verification.coverage = coverage;
+  if (result !== 'manual_required') delete attempt.supplement;
+  if (coverage) {
+    attempt.verification.coverage = coverage;
+    attempt.verification.deferred_checks = deferredChecksForAttempt(progress, attempt).map(row => row.check);
+  }
   if (result === 'passed') {
     attempt.status = 'verified';
     testDelivery.status = 'verified';
@@ -376,11 +434,25 @@ export function recordTestVerification(file, {
       progress.counters.fix_per_bug.HOTFIX_TEST = (progress.counters.fix_per_bug.HOTFIX_TEST || 0) + 1;
     }
   }
+  if (progress.mode === 'lean' && result !== 'manual_required' && !duplicateBlocked) {
+    // A failed panel vote that was overturned is not a failed check. Count
+    // each final decision once per deployment, even across command retries.
+    const counts = new Map(Object.entries(progress.counters.fix_per_bug || {}));
+    const failed = new Set();
+    for (const row of verificationDecisions(evidence)) {
+      if (!row?.check) continue;
+      if (row.result === 'failed') failed.add(row.check);
+      if (row.result === 'passed') counts.delete(row.check);
+    }
+    for (const check of failed) counts.set(check, (counts.get(check) || 0) + 1);
+    progress.counters.fix_per_bug = result === 'passed' ? {} : Object.fromEntries(counts);
+  }
   appendMutationEvent(progress, {
     type: `delivery.test.verification_${result}`, actor,
     data: {
       attempt: attemptId,
       evidence,
+      ...(models && { models, runtime }),
       ...(progress.mode === 'hotfix' && result === 'blocked'
         ? {
             hotfix_test_failures: progress.counters.fix_per_bug.HOTFIX_TEST || 0,
@@ -592,8 +664,18 @@ export function candidatePaths(progress, repository) {
 }
 
 function candidateFiles(progress, repository, candidate) {
-  if (candidate.baseCommit && Array.isArray(candidate.paths)) return { paths: candidate.paths, paths_base: candidate.baseCommit };
-  return { paths: [...new Set([...candidatePaths(progress, repository), ...candidate.staged])] };
+  if (candidate.baseCommit && Array.isArray(candidate.paths)) {
+    const callers = candidate.compileOnly || progress.repositories[repository]?.candidate?.compile_only || {};
+    return { paths: candidate.paths, paths_base: candidate.baseCommit, ...(Object.keys(callers).length && { compile_only: callers }) };
+  }
+  // A pending sync conflict has no new tree yet. Keep the last known
+  // base and exact caller blobs until the resolution is committed.
+  const previous = progress.repositories[repository]?.candidate;
+  return {
+    paths: [...new Set([...candidatePaths(progress, repository), ...candidate.staged])],
+    ...(previous?.paths_base && { paths_base: previous.paths_base }),
+    ...(previous?.compile_only && { compile_only: previous.compile_only }),
+  };
 }
 
 export function recordRepositoryCandidate(file, repository, candidate, { expectedRevision = null } = {}) {
@@ -675,7 +757,7 @@ const LEAN_SCOPE_RETURN_STATES = new Set(['LOCAL_VERIFY_FAILED', 'LOCAL_REVERIFY
 
 const AMENDMENT_STATES = new Set([
   'PLAN_APPROVED', 'IMPLEMENTING', 'LOCAL_VERIFY_FAILED', 'LOCAL_REVERIFY_FAILED', 'REVIEW_FIXING',
-  'TEST_MERGE_CONFLICT', 'TEST_VERIFY_FAILED', 'TEST_FIXING',
+  'TEST_MERGE_CONFLICT', 'TEST_VERIFY_FAILED', 'TEST_FIXING', 'GATEWAY_B_FIXING',
 ]);
 
 // Paths needed to close an already-approved AC stay outside the Gateway A hash; a
@@ -687,7 +769,7 @@ export function recordPlanAmendment(file, { acs, paths, reason, target = 'featur
   if (!Array.isArray(paths) || paths.length === 0 || paths.some((item) => typeof item !== 'string' || !item.trim())) {
     throw new Error('[cc-nexs] amendment requires at least one path');
   }
-  const unsafe = paths.find((item) => item.startsWith('/') || item.split('/').includes('..'));
+  const unsafe = paths.find(item => /^(?:[^:]+:)?[\\/]/.test(item.trim()) || item.split(/[:\\/]/).includes('..'));
   if (unsafe) throw new Error(`[cc-nexs] amendment paths must stay inside the repository: ${unsafe}`);
   const progress = readProgressV2(file);
   if (expectedRevision !== null && progress.revision !== expectedRevision) {
@@ -698,11 +780,13 @@ export function recordPlanAmendment(file, { acs, paths, reason, target = 'featur
     throw new Error(`[cc-nexs] plan amendment requires ${[...AMENDMENT_STATES].join(', ')}, found ${progress.state}`);
   }
   progress.plan_amendments ||= { items: [] };
-  const pending = progress.plan_amendments.items.find((item) => item.status === 'pending_review');
+  const pending = unresolvedAmendment(progress);
+  if (pending?.status === 'blocked') throw new Error(`[cc-nexs] amendment ${pending.id} is blocked; request a scope change`);
   if (pending) throw new Error(`[cc-nexs] amendment ${pending.id} is still waiting for its independent review`);
   const amendment = {
     id: `A-${progress.plan_amendments.items.length + 1}`,
     target,
+    plan_sha256: progress.gates.plan.binding?.combined_sha256,
     acs: [...acs],
     paths: [...new Set(paths)],
     reason: reason.trim(),
@@ -729,7 +813,7 @@ export function recordPlanAmendmentReview(file, { amendmentId, status, blockingF
   if (expectedRevision !== null && progress.revision !== expectedRevision) {
     throw new Error(`[cc-nexs] stale progress revision: expected ${expectedRevision}, found ${progress.revision}`);
   }
-  const amendment = progress.plan_amendments?.items.find((item) => item.id === amendmentId);
+  const amendment = currentAmendments(progress).find((item) => item.id === amendmentId);
   if (!amendment) throw new Error(`[cc-nexs] plan amendment not found: ${amendmentId || '<missing>'}`);
   if (amendment.status !== 'pending_review') throw new Error(`[cc-nexs] amendment ${amendment.id} is already ${amendment.status}`);
   amendment.status = status === 'passed' ? 'active' : 'blocked';
@@ -761,7 +845,8 @@ export function recordReleaseChangeRequest(file, {
   if (!['lean', 'hotfix'].includes(progress.mode)) throw new Error(`[cc-nexs] release-gate changes require lean or hotfix mode, found ${progress.mode}`);
   const pendingState = progress.mode === 'hotfix' ? 'HOTFIX_RELEASE_PENDING_HUMAN' : 'RELEASE_PENDING_HUMAN';
   // A blocked Lean delivery may need a real decision outside the approved plan; scope is its route back to Gateway A.
-  const fromExecution = progress.mode === 'lean' && LEAN_SCOPE_RETURN_STATES.has(progress.state);
+  const fromExecution = progress.mode === 'lean' && (LEAN_SCOPE_RETURN_STATES.has(progress.state)
+    || (AMENDMENT_STATES.has(progress.state) && unresolvedAmendment(progress)));
   if (fromExecution && kind === 'implementation') {
     throw new Error('[cc-nexs] repair a blocked delivery within the approved scope through its fix state such as TEST_FIXING; use amend-plan for extra paths under the same ACs, and --type scope only for a decision the approved plan does not cover');
   }
@@ -809,7 +894,12 @@ export function recordReleaseChangeRequest(file, {
   } else if (kind === 'scope') {
     invalidateLeanCandidateEvidence(progress);
     progress.review_baseline = null;
-    requireDelivery(progress).test.status = 'idle';
+    progress.counters.fix_per_bug = {};
+    retireAcceptance(progress, 'scope change requested');
+    for (const item of currentAmendments(progress)) item.superseded_at = timestamp;
+    for (const assignment of Object.values(progress.repositories)) {
+      if (assignment?.candidate) delete assignment.candidate.compile_only;
+    }
     progress.gates.plan = { approved: false, binding: null, invalidated_at: timestamp, reason: request.id };
     progress.plan_review = null;
     progress.state = 'SCOPE_CHANGE_REQUESTED';
@@ -879,8 +969,38 @@ export function recordLocalVerification(file, {
     };
   }
   appendMutationEvent(progress, { type: `local_verification.${status}`, actor, data: attempt });
+  if (status === 'deferred_to_test' && progress.mode === 'lean') reopenDeferredAcceptance(progress, fingerprint);
   writeProgressV2(file, progress);
   return progress;
+}
+
+// Local evidence can be updated while waiting for approval. Preserve the
+// deployment and completed checks, but revoke approval for any new gap.
+function reopenDeferredAcceptance(progress, fingerprint) {
+  const test = progress.delivery?.test;
+  const latest = test?.attempts.at(-1);
+  if (latest?.status !== 'verified' || latest.invalidated_at || !latest.verification) return;
+  const missing = deferredChecksForAttempt(progress, { fingerprint }).filter(row =>
+    !latest.verification.coverage?.tested?.includes(row.check));
+  if (!missing.length) return;
+  progress.gates.release = { approved: false, binding: null };
+  progress.base_sync = null;
+  const from = progress.state;
+  if (latest.fingerprint === fingerprint && latest.verification.scope_sha256 === verificationScopeHash(progress)) {
+    latest.supplement = latest.verification;
+    latest.verification = null;
+    latest.status = test.status = 'succeeded';
+    if (from === 'RELEASE_PENDING_HUMAN') progress.state = 'TEST_VERIFYING';
+  } else if (from === 'RELEASE_PENDING_HUMAN') {
+    // A carried sync that now needs a new environment check must deploy
+    // its own tree. Do not claim it was the earlier deployment.
+    progress.state = 'LOCAL_VERIFYING';
+    test.status = 'idle';
+  }
+  if (from !== progress.state) appendMutationEvent(progress, {
+    type: 'delivery.test.verification_reopened', actor: 'local-evidence-controller',
+    data: { from, to: progress.state, checks: missing.map(row => row.check) },
+  });
 }
 
 export function recordHotfixBoundaryEvidence(file, {
@@ -943,6 +1063,9 @@ export function recordPlanReview(file, {
   if (!['PLANNING', 'PLAN_REVIEWING', 'PARSE_PLAN_REVIEW', 'PLAN_PENDING_HUMAN'].includes(progress.state)) {
     throw new Error(`[cc-nexs] plan review requires PLANNING, PLAN_REVIEWING, or PLAN_PENDING_HUMAN, found ${progress.state}`);
   }
+  if (status === 'skipped' && progress.plan_review?.status === 'blocked') {
+    throw new Error('[cc-nexs] resolve the blocking plan review before skipping a later round');
+  }
   const rounds = (progress.plan_review?.rounds || 0) + (status === 'skipped' ? 0 : 1);
   const from = progress.state;
   const to = status === 'blocked' && rounds === 1 ? 'PLAN_REVIEW_BLOCKED' : 'PLAN_PENDING_HUMAN';
@@ -955,6 +1078,17 @@ export function recordPlanReview(file, {
   appendMutationEvent(progress, { type: 'plan.reviewed', actor, data: { status, plan_sha256: planSha256, rounds, blocking_findings: blockingFindings, ...(reason && { reason }), ...(carried && { carried: true }), from, to } });
   writeProgressV2(file, progress);
   return progress;
+}
+
+function reviewReproduction({ finding, merged_reports }, source) {
+  const { id, severity, evidence, location } = finding;
+  const repositories = Object.keys(source);
+  const repository = repositories.find(repo => location.startsWith(`${repo}/`) || location.startsWith(`${repo}:`))
+    || (repositories.length === 1 ? repositories[0] : null);
+  return {
+    id, summary: `${severity}: ${id}`, repository, location,
+    command: !merged_reports && evidence.kind === 'run' ? evidence.command.trim() : null,
+  };
 }
 
 export function recordConsolidatedReview(file, {
@@ -983,6 +1117,11 @@ export function recordConsolidatedReview(file, {
   if (expectedRevision !== null && progress.revision !== expectedRevision) {
     throw new Error(`[cc-nexs] stale progress revision: expected ${expectedRevision}, found ${progress.revision}`);
   }
+  if (progress.mode === 'lean' && (closure || gatewayBDelta)
+      && (!progress.review_baseline?.fingerprint || !progress.review_baseline.plan_binding
+        || progress.review_baseline.plan_binding !== progress.gates.plan?.binding?.combined_sha256)) {
+    throw new Error('[cc-nexs] no reviewed baseline for this plan; a delta cannot replace the consolidated Review');
+  }
   const fingerprint = candidateFingerprint(source);
   if (!isLocalVerificationReadyStatus(progress.local_verification?.status)
     || progress.local_verification.candidate_fingerprint !== fingerprint) {
@@ -1007,7 +1146,7 @@ export function recordConsolidatedReview(file, {
     fingerprint,
     source: { ...source },
     blocking: findings
-      ? findings.classified.filter((item) => item.class === 'blocking').map((item) => ({ id: item.finding.id, summary: `${item.finding.severity}: ${item.finding.id}` }))
+      ? findings.classified.filter((item) => item.class === 'blocking').map(item => reviewReproduction(item, source))
       : blockingFindings.map((summary) => ({ id: null, summary })),
     plan_binding: progress.gates?.plan?.binding?.combined_sha256 || null,
     recorded_at: progress.review.reviewed_at,
@@ -1129,18 +1268,19 @@ export function isLocalVerificationReadyStatus(status) {
 export function deferredChecksForAttempt(progress, releaseAttempt) {
   const fingerprint = releaseAttempt?.fingerprint;
   if (!fingerprint) return [];
-  const localAttempt = progress.local_verification?.attempts?.findLast((item) => (
-    item.fingerprint === fingerprint && item.status === 'deferred_to_test'
-  ));
-  return (localAttempt?.evidence || []).filter((item) => item?.result === 'deferred_to_test');
+  const localAttempt = progress.local_verification?.attempts?.findLast(item => item.fingerprint === fingerprint);
+  if (localAttempt?.status !== 'deferred_to_test') return [];
+  return (localAttempt.evidence || []).filter(item => item?.result === 'deferred_to_test')
+    .map(item => ({ ...item, check: item.check.trim() }));
 }
 
 export function assertDeferredChecksClosed(progress, releaseAttempt, evidence) {
   const deferred = deferredChecksForAttempt(progress, releaseAttempt);
   if (deferred.length === 0) return;
+  const decisions = verificationDecisions(evidence || []);
   const missing = deferred
     .map((item) => item.check)
-    .filter((check) => !(evidence || []).some((item) => (
+    .filter((check) => !decisions.some((item) => (
       item
       && typeof item === 'object'
       && item.check === check

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -6,7 +5,7 @@ import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs'
 import { loadWorkspaceConfig } from './config-loader.mjs';
 import { fillTaskTemplate, taskTemplates } from './task-templates.mjs';
 import { publishDocsReservation } from './docs-reservation.mjs';
-import { cleanupMergedWorktree, createWorkspaceWorktrees, isWorktreeRegistered } from './git-custodian.mjs';
+import { reconcileAssignedWorktrees, cleanupMergedWorktree, createWorkspaceWorktrees } from './git-custodian.mjs';
 import { normalizeRiskTier } from './model-routing.mjs';
 import { transitionMarkdown } from './progress-io.mjs';
 import { createProgressV2, readProgressV2, recordRepositoryAssignments, writeProgressV2 } from './progress-v2.mjs';
@@ -33,7 +32,7 @@ function assertSafePath(root, path) {
   }
 }
 
-function resume({ workspace, docs, worktree, result, riskTier, autoPlan }) {
+function resume({ workspace, result, riskTier, autoPlan }) {
   const dir = dirname(result.progressFile);
   for (const name of ['progress.json', 'progress.md', 'config.json', 'requirements.md', 'plan.md']) {
     if (!lstatSync(join(dir, name), { throwIfNoEntry: false })?.isFile()) {
@@ -41,19 +40,15 @@ function resume({ workspace, docs, worktree, result, riskTier, autoPlan }) {
     }
   }
   const progress = readProgressV2(result.progressFile);
-  const assignment = progress.repositories[docs.id];
-  const git = (...args) => execFileSync('git', ['-C', docs.absolute_path, ...args], { encoding: 'utf8' }).trim();
   if (progress.mode !== 'lean' || progress.feature.id !== result.feature.id || progress.feature.slug !== result.feature.slug
-    || !assignment?.worktree || resolve(workspace.projectRoot, assignment.worktree) !== worktree
-    || !isWorktreeRegistered(git('worktree', 'list', '--porcelain'), worktree)
-    || assignment.branch !== 'feature/' + result.feature.id + '-' + result.feature.slug
-    || git('-C', worktree, 'branch', '--show-current') !== assignment.branch) {
+      || !progress.repositories[workspace.docs_repository]) {
     throw new Error('[cc-nexs] existing task does not match the reserved Lean worktree and branch');
   }
   const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
   if ((autoPlan && !config.auto_plan) || (riskTier !== 'auto' && config.risk_tier !== riskTier)) {
     throw new Error('[cc-nexs] resume cannot change existing risk or auto-plan authorization');
   }
+  reconcileAssignedWorktrees(workspace, progress, result.feature.id + '-' + result.feature.slug, result.progressFile);
   return progress;
 }
 
@@ -90,7 +85,7 @@ export function initializeLean({
     kind: 'lean-init', feature: { id, slug }, progressFile, document: join(dir, 'requirements.md'),
     resumed: existsSync(progressFile), reservation, assignments: [],
   };
-  const previous = result.resumed ? resume({ workspace, docs, worktree, result, riskTier, autoPlan }) : null;
+  const previous = result.resumed ? resume({ workspace, result, riskTier, autoPlan }) : null;
   const missing = selected.filter(repo => !previous?.repositories[repo]?.worktree);
   if (!missing.length) return result;
   if (previous && (previous.gates.plan.approved || !['INIT', 'PLANNING'].includes(previous.state))) {

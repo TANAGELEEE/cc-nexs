@@ -106,12 +106,15 @@ test('custodian starts from latest remote base, avoids false upstream arrows, re
     assert.throws(() => git(item.worktree, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']));
 
     const progressFile = join(item.worktree, 'progress.json');
-    writeProgressV2(progressFile, createProgressV2({ featureId: '01', featureSlug: 'demo', preset: 'preset-standard' }));
+    const progress = createProgressV2({ featureId: '01', featureSlug: 'demo', preset: 'preset-standard' });
+    progress.state = 'COMPLETE';
+    progress.delivery.base.status = 'succeeded';
+    writeProgressV2(progressFile, progress);
     recordRepositoryAssignments(progressFile, [item], { workspaceRoot: root });
     writeFileSync(join(item.worktree, 'feature.md'), 'candidate\n');
     const candidate = withToolIdentity(() => commitCandidate({
       repositoryId: 'docs', repo, worktree: item.worktree, branch: item.branch,
-      featureKey: '01-demo', paths: ['feature.md', 'progress.json'], message: 'docs: candidate', progressFile,
+      featureKey: '01-demo', paths: ['feature.md', 'progress.json'], message: 'docs: candidate', progressFile, finalDocs: true,
     }));
     assert.deepEqual(commitIdentity(repo, candidate.commit), [
       'Example User', 'example@example.com', 'Example User', 'example@example.com',

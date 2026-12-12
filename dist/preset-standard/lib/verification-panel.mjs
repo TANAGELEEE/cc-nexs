@@ -26,6 +26,7 @@ const CONCLUSION = { passed: '测试结论: 通过', blocked: '测试结论: 阻
 
 export function resolveVerifyPanel(verify = {}, runtime) {
   verificationStrategy(verify);
+  if (!RUNTIMES.has(runtime)) throw new Error(`[cc-nexs] invalid verification runtime: ${runtime}`);
   let entries = verify.panel;
   if (entries === undefined) return [];
   if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
@@ -47,12 +48,23 @@ export function resolveVerifyPanel(verify = {}, runtime) {
         throw new Error(`[cc-nexs] verify.panel ${verifier.id} ${field} must be a non-empty string`);
       }
     }
+    if (verifier.fallback_models !== undefined && (!Array.isArray(verifier.fallback_models) || verifier.fallback_models.some(id => !text(id)))) {
+      throw new Error(`[cc-nexs] verify.panel ${verifier.id} fallback_models must be model ids`);
+    }
     return verifier;
   });
 }
 
-export function verifyPanelModels(panel, { runtime, models }) {
-  return panel.map((verifier) => ({ id: verifier.id, model: nativeReviewerModel(verifier, { runtime, models }) || 'role routing' }));
+export function verifyPanelModels(panel, { runtime, models, roleSelection = null }) {
+  return panel.map(verifier => {
+    const selected = nativeReviewerModel(verifier, { runtime, models });
+    const model = roleSelection?.source === 'feature' ? roleSelection : selected || roleSelection;
+    const fallback = model?.source === 'feature' ? model.fallback_models : verifier.fallback_models ?? model?.fallback_models;
+    if (fallback && (!Array.isArray(fallback) || fallback.some(id => !text(id)))) {
+      throw new Error(`[cc-nexs] invalid fallback models for Verifier ${verifier.id}`);
+    }
+    return { id: verifier.id, model: model ? { ...model, ...(fallback && { fallback_models: fallback }) } : 'role routing' };
+  });
 }
 
 function text(value) {
@@ -74,9 +86,19 @@ export function mergeVerifierResults(verifiers, { requiredChecks = [], confirmat
   const votes = new Map();
   for (const verifier of verifiers) {
     if (!text(verifier.model)) throw new Error(`[cc-nexs] Verifier ${verifier.verifier} must name the model it ran on`);
+    const member = panel.find(item => item.id === verifier.verifier);
+    const selection = typeof member?.model === 'object' ? member.model : member;
+    const pinned = selection?.model;
+    if (pinned && !['inherit', 'role routing'].includes(pinned)
+        && ![pinned, ...(selection.fallback_models || [])].includes(verifier.model)) {
+      throw new Error(`[cc-nexs] Verifier ${verifier.verifier} reported model ${verifier.model}; use the selected model ${pinned} or a configured fallback`);
+    }
     if (!Array.isArray(verifier.checks) || !verifier.checks.length) throw new Error(`[cc-nexs] Verifier ${verifier.verifier} has no checks`);
     const byCheck = new Map();
     for (const entry of verifier.checks) {
+      if ((entry?.model && entry.model !== verifier.model) || (entry?.verifier && entry.verifier !== verifier.verifier)) {
+        throw new Error(`[cc-nexs] check does not match Verifier ${verifier.verifier} and its model`);
+      }
       assertCheckEvidence(entry);
       if (byCheck.has(entry.check)) throw new Error(`[cc-nexs] duplicate result from ${verifier.verifier} for ${entry.check}`);
       byCheck.set(entry.check, { ...entry, verifier: verifier.verifier });
@@ -96,6 +118,9 @@ export function mergeVerifierResults(verifiers, { requiredChecks = [], confirmat
   for (const item of confirmations) {
     if (!checks.has(item?.check) || !['passed', 'failed'].includes(item.result) || !text(item.proof) || !ids.includes(item.verifier)) {
       throw new Error('[cc-nexs] a confirmation needs a matrix check, result passed or failed, proof, and the verifier that reran it');
+    }
+    if (item.model && item.model !== verifiers.find(member => member.verifier === item.verifier).model) {
+      throw new Error('[cc-nexs] confirmation model does not match the assigned Verifier');
     }
     assertCheckEvidence(item);
     if (confirmed.has(item.check)) throw new Error(`[cc-nexs] duplicate confirmation for ${item.check}`);

@@ -9,7 +9,7 @@ argument-hint: "[requirement ID]"
 
 # /cc-nexs:lean-verify
 
-After deployment, dispatch independent `lean-verifier` sessions with the exact attempt, serving revision, test topology, acceptance rows, feature-map smoke checks, deferrals and relevant `probe:<finding-id>` scenarios. Use `cc-nexs verify-guides <id>` for instructions and `cc-nexs verify-panel <id>` for required checks and models. With no guide, use the plan. For UI journeys freeze one `browser-provider --runtime <runtime>` for the attempt.
+After deployment, dispatch independent `lean-verifier` sessions with the exact attempt, serving revision, test topology, acceptance rows, feature-map smoke checks, deferrals and relevant `probe:<finding-id>` scenarios. Use `cc-nexs verify-guides <id>` for instructions and `cc-nexs verify-panel <id>` for the attempt ID, serving revision, required checks and models. Pass these to each worker and preserve the returned `attempt` and `environment_revision`. Report the actual model, including any configured fallback. With no guide, use the plan. For UI journeys freeze one `browser-provider --runtime <runtime>` for the attempt.
 
 ## Choose assignments
 

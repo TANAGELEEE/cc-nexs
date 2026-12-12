@@ -378,7 +378,7 @@ paths_override:
       test_cmd:  "cd web && pnpm test"
 ```
 
-從任一需求 worktree 執行時會向上發現 workspace 根配置，也可顯式傳 `--config-root`。跨模組改動（同時改了 backend + web）預設最多並行 2 個獨立模組；用 `depends_on` 宣告順序約束，命中下游模組時會自動補齊依賴閉包。成功結果繫結完整 Git candidate fingerprint 並快取在倉庫外，HEAD/base/diff/untracked/命令任一變化都會重新執行。`workflow.local_verify.reuse_passed=true` 還會複用同一 candidate 的本地證據；Lean 未配置 driver 時可直接繫結 plan-approved 命令的 command/exit/proof；Hotfix 同樣支援繫結範圍內的命令證據，必須覆蓋凍結矩陣，且不允許延期到 test。所有 Hotfix 級別（包括 P3）均需獨立 Review。
+從任一需求 worktree 執行時會向上發現 workspace 根配置，也可顯式傳 `--config-root`。跨模組改動（同時改了 backend + web）預設最多並行 2 個獨立模組；用 `depends_on` 宣告順序約束，命中下游模組時會自動補齊依賴閉包。成功結果繫結完整 Git candidate fingerprint 並快取在倉庫外，HEAD/base/diff/untracked/命令任一變化都會重新執行。`workflow.local_verify.reuse_passed=true` 可沿用相同版本和檢查項目的本地證據。若未設定 driver，Lean 與 Hotfix 均可按已核准的驗證矩陣記錄實際命令、退出碼與證據。只有基礎設施限制才能延至測試環境補驗，且須有新的實測證據。Lint、型別檢查與編譯須在本地執行。Hotfix P0/P1 在測試前須獨立審查，P2/P3 依 `review.policy` 執行。
 
 ### 多倉 Worktree 與 Git Custodian（v0.4）
 

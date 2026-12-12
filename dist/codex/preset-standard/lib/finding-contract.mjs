@@ -114,6 +114,8 @@ function assertReviewers(block, { round, panel }) {
     if (missing.length) throw new Error(`[cc-nexs] the consolidated Review is missing panel reviewer(s) ${missing.join(', ')}`);
   } else if (reviewers.length !== 1) {
     throw new Error(`[cc-nexs] a ${round} Review uses exactly one reviewer`);
+  } else if (reviewers[0].id !== panel[0].id) {
+    throw new Error(`[cc-nexs] a ${round} Review uses the first panel reviewer ${panel[0].id}`);
   }
 }
 
@@ -133,6 +135,37 @@ export function readReviewFindings(documentText, { round, source, panel, notRepr
   return { ...classifyReviewFindings(block.findings ?? [], { notReproduced, reviewerIds }), reviewers: block.reviewers };
 }
 
-export function hasReviewBlock(documentText) {
-  return [...String(documentText || '').matchAll(BLOCK)].length > 0;
+// Match the Judge's decisions to the independent reports, even when two
+// reviewers use the same local ID for different issues. A merged decision
+// needs an original reproduction and names any distinct reports it absorbed.
+export function assertReportedFindings(classified, results) {
+  const decisions = classified.filter(({ finding, class: kind }) =>
+    kind !== 'rejected' && ['P0', 'P1'].includes(finding.severity) && finding.judge?.verdict);
+  const matched = new Set();
+  for (const { reviewer, findings } of results) {
+    if (!Array.isArray(findings)) throw new Error(`[cc-nexs] missing findings for reviewer ${reviewer}`);
+    for (const report of findings) {
+      if (!['P0', 'P1'].includes(report?.severity) || rejection(report)) continue;
+      const candidates = decisions.filter(({ finding }) =>
+        (finding.found_by?.includes(reviewer) ?? results.length === 1)
+        && finding.severity <= report.severity
+        && (report.evidence.kind !== 'run' || text(finding.judge.rerun)));
+      const direct = candidates.find(({ finding }) =>
+        finding.location === report.location && finding.anchor === report.anchor
+        && finding.evidence.kind === report.evidence.kind && finding.evidence.command === report.evidence.command
+        && (finding.id === report.id || finding.failure_scenario === report.failure_scenario));
+      if (direct) {
+        matched.add(direct);
+        continue;
+      }
+      const merged = candidates.find(({ finding }) => Array.isArray(finding.duplicates)
+        && finding.duplicates.some(item => item?.reviewer === reviewer && item.id === report.id));
+      if (!merged) throw new Error(`[cc-nexs] missing explicit Judge disposition for reported ${report.severity} finding ${reviewer}/${report.id}`);
+      // Distinct reproductions require an independent delta to confirm the whole fix.
+      merged.merged_reports = true;
+    }
+  }
+  for (const decision of decisions) {
+    if (!matched.has(decision)) throw new Error(`[cc-nexs] Judge finding ${decision.finding.id} does not match a reported reproduction`);
+  }
 }

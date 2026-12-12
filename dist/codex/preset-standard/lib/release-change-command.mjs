@@ -11,6 +11,7 @@ import {
   appendRequirementChange,
   assertReleaseChangeDocuments,
   syncHotfixChangeStatuses,
+  syncPlanAmendmentStatus,
   syncPlanChangeStatuses,
 } from './release-change-docs.mjs';
 
@@ -52,7 +53,12 @@ export function requestReleaseChanges({
   } else {
     appendPlanChange(join(featureDir, 'plan.md'), result.request);
     syncPlanChangeStatuses(join(featureDir, 'plan.md'), result.progress.change_requests.items);
-    if (kind === 'scope') appendRequirementChange(join(featureDir, 'requirements.md'), result.request);
+    if (kind === 'scope') {
+      appendRequirementChange(join(featureDir, 'requirements.md'), result.request);
+      for (const item of result.progress.plan_amendments?.items || []) {
+        if (item.superseded_at === result.request.requested_at) syncPlanAmendmentStatus(join(featureDir, 'plan.md'), item);
+      }
+    }
     rendered = renderLeanPlan({ cwd, featureId, progressPath: progressFile });
   }
   return {

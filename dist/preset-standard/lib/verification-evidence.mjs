@@ -39,8 +39,33 @@ export function checkDetail(item) {
   return item.proof || item.reason;
 }
 
-function verificationScopeHash(progress) {
+export function verificationScopeHash(progress) {
   return progress.mode === 'hotfix' ? progress.hotfix?.scope_binding?.hotfix_scope_sha256 : progress.gates?.plan?.binding?.combined_sha256;
+}
+
+// Check a worker's envelope as well as individual rows before reducing them
+// to panel votes or shard evidence. from_attempt is separate carry provenance.
+export function assertVerificationIdentity(attempt, items, scope = attempt.scope_sha256) {
+  const expected = {
+    attempt: attempt.id, attempt_id: attempt.id, environment: attempt.environment,
+    environment_revision: attempt.environment_revision, scope_sha256: scope,
+    candidate: attempt.source, candidate_fingerprint: attempt.fingerprint,
+  };
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    for (const [field, value] of Object.entries(expected)) {
+      if (Object.hasOwn(item, field) && !jsonValuesEqual(item[field], value)) {
+        throw new Error(`[cc-nexs] stale verification evidence for ${item.check || item.verifier || item.shard || 'result'}: ${field} does not match attempt ${attempt.id}`);
+      }
+    }
+  }
+}
+
+// A supplement can contain both single-verifier checks and a panel decision.
+// Only the votes on the same check are superseded by that decision.
+export function verificationDecisions(evidence = []) {
+  const panel = new Set(evidence.filter(row => row?.type === 'panel_result').map(row => row.check));
+  return evidence.filter(row => !panel.has(row?.check) || row.type === 'panel_result');
 }
 
 // Carry only a check that actually ran. In particular, a panel member's
@@ -55,8 +80,7 @@ function assertCarry(item, attempts, scopeHash) {
     if (!scopeHash || previous.id !== from || previous.invalidated_at || !previous.environment_revision
       || previous.environment !== current.environment || !jsonValuesEqual(previous.target, current.target)
       || result.scope_sha256 !== scopeHash || !['passed', 'blocked'].includes(result.result)) break;
-    const evidence = result.evidence?.filter((row) => row?.check === item.check) || [];
-    const decision = evidence.find((row) => row.type === 'panel_result') || evidence[0];
+    const decision = verificationDecisions(result.evidence).find(row => row?.check === item.check);
     if (decision?.result === 'passed') {
       assertCheckEvidence(decision);
       return;

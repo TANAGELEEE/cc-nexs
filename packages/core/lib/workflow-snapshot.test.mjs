@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { runCcNexsCommand } from './cc-nexs-cli.mjs';
+import { recordReviewFixture } from '../test/review-fixture.mjs';
 import { createProgressV2, readProgressV2, writeProgressV2 } from './progress-v2.mjs';
 import { advanceFeatureState, buildWorkflowSnapshot, featureStatus, unrecognizedEvents } from './workflow-snapshot.mjs';
 
@@ -51,7 +52,7 @@ test('snapshot mirrors the run.md workflow rules from authoritative progress', (
       assert.equal(input.mode, 'lean');
       assert.equal(input.state, 'LOCAL_VERIFYING');
       assert.deepEqual(input.counters, { fix_per_bug: { 'BUG-1': 1 } });
-      assert.deepEqual(input.thresholds, { review_revision: 3, fix_per_bug: 3 });
+      assert.deepEqual(input.thresholds, { review_revision: 1, fix_per_bug: 2 });
       assert.ok(input.enabledRoles.includes('lean-developer'));
       assert.equal(input.workflow.plan_approved, true);
       assert.equal(input.workflow.delivery_lane, 'fast_track');
@@ -179,11 +180,12 @@ function routedFixture(t, { hotfix = false } = {}) {
     runCcNexsCommand([command, '51', '--progress', file, ...args], { cwd: root }));
   const verify = (ok = true, ...flags) => run('verify-local', ok ? '--passed' : '--failed', '--evidence-json',
     JSON.stringify({ check: 'LV-001', command: 'node test', proof: 'result', result: ok ? 'passed' : 'failed', exit_code: ok ? 0 : 1 }), ...flags);
-  return { file, run, verify, moveRef: () => git('update-ref', ref, base) };
+  const review = (blocked = false, ...flags) => withPluginRoot(root, () => recordReviewFixture(root, file, { blocked, flags: ['--advance', ...flags] }));
+  return { file, run, verify, review, moveRef: () => git('update-ref', ref, base) };
 }
 
 test('next consumes recorded facts, stops for independent review, manual deploy and Gateway B', t => {
-  const { file, run, verify } = routedFixture(t);
+  const { file, run, verify, review } = routedFixture(t);
   const local = verify(true, '--advance').route;
   assert.deepEqual(local.advanced, ['LOCAL_VERIFYING']);
   assert.equal(local.next.action, 'review_candidate');
@@ -191,7 +193,8 @@ test('next consumes recorded facts, stops for independent review, manual deploy 
   run('advance', '--from', 'LOCAL_VERIFYING', '--to', 'CONSOLIDATED_REVIEW');
   assert.throws(() => run('advance', '--from', 'CONSOLIDATED_REVIEW', '--to', 'PARSE_CONSOLIDATED_REVIEW'), /record-review/);
   assert.equal(run('next').next.action, 'record_review');
-  const manual = run('record-review', '--passed', '--advance', '--no-auto-test-release').route;
+  assert.throws(() => run('record-review', '--passed', '--advance'), /stored panel/);
+  const manual = review(false, '--no-auto-test-release').route;
   assert.deepEqual(manual.advanced, ['PARSE_CONSOLIDATED_REVIEW', 'CANDIDATE_READY', 'TEST_RELEASE']);
   assert.equal(manual.next.action, 'await_deploy_approval');
   assert.equal(manual.next.stop, true);
@@ -205,7 +208,10 @@ test('next consumes recorded facts, stops for independent review, manual deploy 
   const attempt = {
     id: 'test-release-1', fingerprint: p.local_verification.candidate_fingerprint,
     status: 'verified', deployment: { environment: 'test' }, environment_revision: { api: 'sha' },
-    verification: { result: 'passed' }, invalidated_at: '2026-06-30',
+    source: p.local_verification.attempts.at(-1).source, pipeline: { id: 'p' },
+    integrations: { api: { sourceCommit: p.local_verification.attempts.at(-1).source.api, integrationCommit: 'sha' } },
+    verification: { result: 'passed', evidence: ['smoke passed'], scope_sha256: p.gates.plan.binding.combined_sha256 },
+    invalidated_at: '2026-06-30',
   };
   p.delivery.test.attempts = [attempt];
   writeProgressV2(file, p);
@@ -220,19 +226,19 @@ test('next consumes recorded facts, stops for independent review, manual deploy 
 });
 
 test('legacy parse states can bind an outstanding result without recovery or skipping blockers', t => {
-  const { file, run, verify } = routedFixture(t);
+  const { file, run, verify, review } = routedFixture(t);
   verify(true, '--advance');
   const p = readProgressV2(file);
   p.state = 'PARSE_CONSOLIDATED_REVIEW';
   writeProgressV2(file, p);
   assert.match(run('next').hint, /record-review 51/);
-  const result = run('record-review', '--blocked', '--finding', 'P1: regression', '--advance').route;
+  const result = review(true).route;
   assert.deepEqual(result.advanced, ['CONSOLIDATED_REVIEW_BLOCKED']);
   assert.equal(result.next.action, 'fix_review');
 });
 
 test('a repair needing its first Review cannot substitute a delta for the full candidate', t => {
-  const { file, run, verify } = routedFixture(t);
+  const { file, run, verify, review } = routedFixture(t);
   const progress = readProgressV2(file);
   progress.state = 'TEST_FIXING';
   writeProgressV2(file, progress);
@@ -240,7 +246,7 @@ test('a repair needing its first Review cannot substitute a delta for the full c
   assert.equal(local.input.state, 'LOCAL_REVERIFYING');
   assert.equal(local.next.action, 'review_candidate');
   assert.throws(() => run('record-review', '--closure', '--passed'), /no reviewed baseline/);
-  const reviewed = run('record-review', '--passed', '--advance').route;
+  const reviewed = review().route;
   assert.equal(reviewed.input.state, 'TEST_RELEASE');
   assert.equal(readProgressV2(file).review.closure_attempts, 0);
 });

@@ -57,7 +57,7 @@ A driver timeout or missing authenticated CI receipt records `awaiting_receipt`,
 
 If a terminal driver failure has moved the workflow to `TEST_RELEASE_BLOCKED` or `HOTFIX_TEST_RELEASE_BLOCKED`, an explicit `--retry` reopens the release state and creates a new attempt. It never retries a still-`deploying` pipeline; that path must use `--resume`.
 
-Only after deployment success does the parent check URLs, allowed hosts, browser/login, and environment-specific behavior. After completing available checks, record genuine human blockers with `record-test-verification <id> --manual-required --evidence-json` using the `human_input_required` fields in `commands/run.md`. Preserve the deployment in the recoverable manual verification state. A real product failure follows the normal test-fix path.
+Only after deployment success does the parent check URLs, allowed hosts, browser/login, and environment-specific behavior. After completing available checks, record genuine human blockers with `record-test-verification <id> --attempt <attempt> --manual-required --evidence-json` using the `human_input_required` fields in `commands/run.md`. Preserve the deployment in the recoverable manual verification state. A real product failure follows the normal test-fix path.
 
 ## Explicit opt-out
 

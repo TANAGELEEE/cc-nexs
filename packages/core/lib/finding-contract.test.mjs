@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { classifyReviewFindings, extractReviewBlock, readReviewFindings } from './finding-contract.mjs';
+import { assertReportedFindings, classifyReviewFindings, extractReviewBlock, readReviewFindings } from './finding-contract.mjs';
 
 const panel = [{ id: 'r1', executor: 'native' }, { id: 'r2', executor: 'codex-cli' }];
 const both = [{ id: 'r1', executor: 'native', model: 'opus' }, { id: 'r2', executor: 'codex-cli', model: 'gpt-6-astra' }];
@@ -108,7 +108,8 @@ test('a consolidated Review lists every panel reviewer; a closure lists one', ()
   assert.throws(() => read(block([both[0], both[0]])), /reviewer twice/);
   assert.throws(() => read(block([{ id: 'r1', executor: 'native' }, both[1]])), /\{id, executor, model\}/);
   assert.throws(() => read(block(undefined)), /must list its reviewers/);
-  assert.equal(read(block(both.slice(1), 'closure'), 'closure').counts.blocking, 0);
+  assert.equal(read(block(both.slice(0, 1), 'closure'), 'closure').counts.blocking, 0);
+  assert.throws(() => read(block(both.slice(1), 'closure'), 'closure'), /first panel reviewer/);
   assert.throws(() => read(block(both, 'closure'), 'closure'), /closure Review uses exactly one reviewer/);
 
   const agreed = read(block(both, 'consolidated', [finding({ found_by: ['r1', 'r2'] }), finding({ id: 'F-2', found_by: ['r9'] })]));
@@ -132,4 +133,26 @@ test('missing or invalid review blocks fail closed', () => {
   assert.throws(() => extractReviewBlock('# Plan\n\n结论: PASS\n'), /no `cc-nexs-review` block/);
   assert.throws(() => extractReviewBlock('```cc-nexs-review\n{ nope\n```\n'), /not valid JSON/);
   assert.throws(() => readReviewFindings(document({ round: 'final', candidate: {}, findings: [] }), { round: 'consolidated', source: {}, panel }), /round must be/);
+});
+
+test('Judge accounts for every reporter without changing reproductions or downgrading severity', () => {
+  const report = finding({ judge: undefined });
+  const reports = [{ reviewer: 'r1', findings: [report] }, { reviewer: 'r2', findings: [report] }];
+  const reconcile = (...decisions) => {
+    const { classified } = classifyReviewFindings(decisions);
+    assertReportedFindings(classified, reports);
+    return classified;
+  };
+  const decision = finding({ found_by: ['r1', 'r2'] });
+  assert.throws(() => reconcile({ ...decision, found_by: ['r1'] }), /r2\/F-1/);
+  assert.throws(() => reconcile({ ...decision, evidence: { ...run, command: 'true' } }), /r1\/F-1/);
+  assert.throws(() => reconcile({ ...decision, severity: 'P2' }), /r1\/F-1/);
+  assert.throws(() => reconcile({ ...decision, judge: { verdict: 'refuted' } }), /r1\/F-1/);
+  assert.equal(reconcile(decision)[0].class, 'blocking');
+  assert.equal(reconcile({ ...decision, judge: { verdict: 'refuted', rerun: 'observed 429' } })[0].class, 'refuted');
+  reports[1].findings = [{ ...report, id: 'F-7', evidence: { ...run, command: 'node --test client.test.mjs' } }];
+  assert.throws(() => reconcile(decision), /r2\/F-7/);
+  const merged = { ...decision, duplicates: [{ reviewer: 'r2', id: 'F-7' }] };
+  assert.equal(reconcile(merged)[0].merged_reports, true);
+  assert.throws(() => reconcile({ ...merged, evidence: { ...run, command: 'true' } }), /r1\/F-1/);
 });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { extractLocalVerificationChecks } from './local-evidence.mjs';
 import { extractPlanRiskTier, normalizeRiskTier } from './model-routing.mjs';
 
 const START = '<!-- APPROVAL-SCOPE START -->';
@@ -17,7 +18,7 @@ function digest(value) {
 export function extractApprovalScope(planText) {
   const start = planText.indexOf(START);
   const end = planText.indexOf(END);
-  if (start < 0 || end < 0 || end <= start) {
+  if (start < 0 || end <= start || start !== planText.lastIndexOf(START) || end !== planText.lastIndexOf(END)) {
     throw new Error(`[cc-nexs] plan.md must contain ${START} and ${END}`);
   }
   return normalized(planText.slice(start + START.length, end));
@@ -96,7 +97,7 @@ const SENSITIVE_SEGMENT = new Set([
 const SENSITIVE_FILE = /(^|\/)(Dockerfile(\.[^/]*)?|docker-compose[^/]*\.ya?ml|\.gitlab-ci\.yml|schema\.prisma)$|\.(sql|tf)$|(^|\/)\.github\/workflows\//i;
 
 export function isSensitivePlanPath(path) {
-  const normalized = String(path).replace(/\\/g, '/');
+  const normalized = String(path).replace(/\\/g, '/').replace(/^[\w.-]+:/, '');
   if (SENSITIVE_FILE.test(normalized)) return true;
   const segments = normalized.split('/');
   // The last segment is a directory too unless it names a file (`src/auth` vs `src/auth.ts`).
@@ -104,11 +105,19 @@ export function isSensitivePlanPath(path) {
   return segments.some((segment) => SENSITIVE_SEGMENT.has(segment.toLowerCase()));
 }
 
+function pathTokens(value = '') {
+  return (value.match(/`[^`]+`|[^\s,，、;；]+/g) || []).map(token => token.replace(/^`|`$/g, '').replaceAll('\\', '/'));
+}
+
+export function planTasks(scope) {
+  return tableRows(scope, 'T').map(line => {
+    const [, task, , repos, paths] = line.split('|');
+    return { task: task.trim(), repositories: pathTokens(repos), paths: pathTokens(paths) };
+  });
+}
+
 export function sensitivePlanPaths(planText) {
-  const rows = tableRows(extractApprovalScope(planText), 'T');
-  const paths = rows.flatMap((line) => (line.split('|')[4] || '').split(/[\s,，、;；]+/))
-    .map((token) => token.replace(/^`+|`+$/g, '').trim())
-    .filter(Boolean);
+  const paths = planTasks(extractApprovalScope(planText)).flatMap(task => task.paths);
   return [...new Set(paths.filter(isSensitivePlanPath))];
 }
 
@@ -140,6 +149,7 @@ export function assertRequirementTraceability(reqDir) {
   const unknown = [...new Set(Object.values(coverage).flatMap((covered) => [...covered]))].filter((id) => !required.includes(id));
   if (unknown.length) gaps.push(`not in requirements.md: ${unknown.join(', ')}`);
   if (gaps.length) throw new Error(`[cc-nexs] plan.md does not trace every requirement (${gaps.join('; ')})`);
+  extractLocalVerificationChecks(scope);
   return required;
 }
 
@@ -158,6 +168,7 @@ function planReviewScopeDigest(requirements, approvalScope) {
 // A previous independent review covers unchanged requirements, tasks and
 // risk/delivery classification. Other edits still require a fresh plan binding.
 export function planReviewPolicy(binding, previous) {
+  if (previous?.status === 'blocked') return 'required';
   if (['low', 'medium'].includes(binding.risk_tier)) return 'optional';
   if (binding.review_scope_sha256 && previous?.review_scope_sha256 === binding.review_scope_sha256
     && (previous.status === 'passed' || previous.carried === true)) return 'carry';

@@ -25,7 +25,7 @@ export function resolveTestConflict({ cwd = process.cwd(), featureId, progressPa
       }
       let result;
       try {
-        result = resolveTestIntegrationConflict({ repo: repository.repo, worktree: integration.worktree, targetBranch: integration.targetBranch, sourceCommit: integration.sourceCommit, targetBefore: integration.targetBefore });
+        result = resolveTestIntegrationConflict({ progress, repositoryId: id, repo: repository.repo, worktree: integration.worktree, targetBranch: integration.targetBranch, sourceCommit: integration.sourceCommit, targetBefore: integration.targetBefore });
       } catch (error) {
         if (error.code !== 'TARGET_ADVANCED') throw error;
         return retireAdvancedAttempt(context, progressFile, attempt.id, id, error.message, releaseState);

@@ -38,6 +38,21 @@ function changedSinceReview(item, reviewedCommit) {
   return [...sinceReview].filter((path) => own.has(path)).sort();
 }
 
+// A finding ID by itself is not proof. Historical summaries without a
+// reproducible command, and alternative commands, go to the delta reviewer.
+function unresolvedFindings(baseline, evidence) {
+  if (baseline.status === 'passed') return [];
+  const checks = new Map(evidence.map(item => [item?.check?.trim(), item]));
+  const single = Object.keys(baseline.source).length === 1;
+  return baseline.blocking.filter(item => {
+    const check = checks.get(item.id);
+    return !item.id || !item.command || !item.repository || !item.location
+      || check?.result !== 'passed' || check.exit_code !== 0 || !check.proof?.trim()
+      || check.command?.trim() !== item.command || (check.repository ?? (single ? item.repository : null)) !== item.repository
+      || (check.location !== undefined && check.location !== item.location);
+  }).map(item => item.id || item.summary);
+}
+
 // Computes the carry for the candidate that just passed local verification, or null when
 // there is no Review baseline to carry.
 export function computeReviewCarry({ progress, repositories, fingerprint, evidence = [], review = {} }) {
@@ -46,10 +61,7 @@ export function computeReviewCarry({ progress, repositories, fingerprint, eviden
   if (!['passed', 'blocked'].includes(baseline.status)) return null;
   const currentPlan = progress.gates?.plan?.binding?.combined_sha256 || null;
   if (!baseline.plan_binding || baseline.plan_binding !== currentPlan) return null;
-  const passedChecks = new Set(evidence.filter((item) => item?.result === 'passed').map((item) => String(item.check).trim()));
-  const unresolved = baseline.status === 'blocked'
-    ? baseline.blocking.filter((item) => !item.id || !passedChecks.has(item.id)).map((item) => item.id || item.summary)
-    : [];
+  const unresolved = unresolvedFindings(baseline, evidence);
   const globs = review.required_paths || [];
   const changed = [];
   const sensitive = [];
@@ -86,6 +98,11 @@ export function computeReviewCarry({ progress, repositories, fingerprint, eviden
 // True when the recorded carry applies to this exact candidate and needs no Review.
 export function reviewCarried(progress, fingerprint) {
   const carry = progress?.review?.carry;
+  const baseline = progress?.review_baseline;
+  const local = progress?.local_verification?.attempts?.findLast(item => item.fingerprint === fingerprint);
   return progress?.mode === 'lean' && Boolean(fingerprint) && carry?.to_fingerprint === fingerprint
-    && carry.sensitive_paths.length === 0 && carry.unresolved_findings.length === 0;
+    && Boolean(baseline?.plan_binding) && baseline.fingerprint === carry.from_fingerprint
+    && baseline.plan_binding === progress.gates?.plan?.binding?.combined_sha256
+    && carry.sensitive_paths.length === 0 && carry.unresolved_findings.length === 0
+    && (baseline.status === 'passed' || (local?.fingerprint === fingerprint && !unresolvedFindings(baseline, local.evidence).length));
 }

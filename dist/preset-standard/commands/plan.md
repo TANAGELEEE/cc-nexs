@@ -21,7 +21,7 @@ The Planner owns `requirements.md` and the `APPROVAL-SCOPE` of `plan.md`. Each A
 
 The Orchestrator records the completed draft with `advance <id> --from INIT --to PLANNING` or the corresponding revision transition from `next`. Use `record-plan-review <id>` for the exact current plan:
 
-- For low/medium use `--skipped --reason "<risk and plan source>"` unless independent review was requested. A passed high/critical review may carry with the same flag only when the controller confirms unchanged requirements, tasks and classification.
+- For low/medium use `--skipped --reason "<risk and plan source>"` unless independent review was requested or a previous round blocked the plan. A passed high/critical review may carry with the same flag only when the controller confirms unchanged requirements, tasks and classification.
 - For high/critical or requested review, move from PLANNING to PLAN_REVIEWING, dispatch an isolated `lean-plan-reviewer` with the documents and repository access, and record its `计划审核结论:` with `--passed` or `--blocked --finding "P0/P1: ..."`. An edited plan already at Gateway A can record its new review there.
 - Follow the returned state. Only `PLAN_REVIEW_BLOCKED` sends the findings to the Planner for a revision. Record the revised plan and review again. At `PLAN_PENDING_HUMAN`, surface unresolved findings for Gateway A.
 

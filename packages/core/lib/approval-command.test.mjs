@@ -72,8 +72,11 @@ function createFeature({ id = '01', mode = 'lean', state, worktree = false } = {
       '# Plan',
       '<!-- APPROVAL-SCOPE START -->',
       '## Tasks',
-      '| T-001 | AC-001 |',
-      '| LV-001 | AC-001 |',
+      '| T-001 | AC-001 | api | candidate.txt |',
+      '| Check | AC | Type | Command |',
+      '|---|---|---|---|',
+      '| LV-001 | AC-001 | compile | node build.mjs |',
+      '',
       '| TV-001 | AC-001 |',
       '- risk_tier: medium',
       '- delivery_lane: fast-track',
@@ -143,7 +146,9 @@ function writeLeanPlan(docs, scopeLines) {
   writeFileSync(join(docs, 'plan.md'), [
     '# Plan',
     '<!-- APPROVAL-SCOPE START -->',
-    ...scopeLines,
+    ...scopeLines.flatMap(line => line.startsWith('| LV-')
+      ? ['| Check | AC | Type | Command |', '|---|---|---|---|', line === '| LV-001 | AC-001 |' ? '| LV-001 | AC-001 | compile | node build.mjs |' : line, '']
+      : [line]),
     '<!-- APPROVAL-SCOPE END -->',
     '',
   ].join('\n'));
@@ -225,7 +230,7 @@ test('Lean Gateway A hashes requirements and plan scope before advancing', () =>
 test('Lean Gateway A requires a plan review bound to the exact plan and full requirement traceability', () => {
   const fixture = createFeature({ id: '20r', mode: 'lean', state: 'PLAN_PENDING_HUMAN' });
   const approve = () => approveFeatureGate({ cwd: fixture.root, featureId: '20r', gate: 'plan', approver: 'Plan Owner' });
-  const scope = ['| T-001 | AC-001 |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: medium', '- delivery_lane: fast-track', '- test_delivery.api: deploy'];
+  const scope = ['| T-001 | AC-001 | api | candidate.txt |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: medium', '- delivery_lane: fast-track', '- test_delivery.api: deploy'];
 
   writeLeanPlan(fixture.docs, [...scope, '- note: changed after review']);
   assert.throws(approve, /recorded disposition for the current plan/);
@@ -236,7 +241,7 @@ test('Lean Gateway A requires a plan review bound to the exact plan and full req
   assert.throws(approve, /does not trace every requirement \(task: AC-002; local or test check: AC-002\)/);
 
   // A local invariant and client journey use different forms of proof.
-  writeLeanPlan(fixture.docs, ['| T-001 | AC-001, AC-002 |', '| LV-001 | AC-001 |', '| TV-002a | AC-002 |', ...scope.slice(3)]);
+  writeLeanPlan(fixture.docs, ['| T-001 | AC-001, AC-002 | api | candidate.txt |', '| LV-001 | AC-001 |', '| TV-002a | AC-002 |', ...scope.slice(3)]);
   markPlanReviewed(fixture, 'blocked');
   const approved = approveFeatureGate({ cwd: fixture.root, featureId: '20r', gate: 'plan', approver: 'Plan Owner' });
   assert.equal(approved.state, 'PLAN_APPROVED');
@@ -291,7 +296,7 @@ test('only a low or medium plan may skip the independent plan review', () => {
   assert.equal(approveFeatureGate({ cwd: fixture.root, featureId: '20k', gate: 'plan', approver: 'Plan Owner' }).state, 'PLAN_APPROVED');
 
   const high = createFeature({ id: '20h', mode: 'lean', state: 'PLANNING' });
-  writeLeanPlan(high.docs, ['| T-001 | AC-001 |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
+  writeLeanPlan(high.docs, ['| T-001 | AC-001 | api | candidate.txt |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
   const refused = spawnSync(process.execPath, [cli, 'record-plan-review', '20h', '--progress', high.progressFile, '--skipped', '--reason', 'small'], { cwd: high.root, encoding: 'utf8' });
   assert.match(refused.stderr, /a high plan requires an independent plan review/);
   assert.match(spawnSync(process.execPath, [cli, 'record-review', '20h', '--progress', high.progressFile, '--skipped'], { cwd: high.root, encoding: 'utf8' }).stderr, /does not accept --skipped/);
@@ -305,7 +310,7 @@ test('a high plan keeps its passed review across edits outside the requirements,
   const cli = join(dirname(fileURLToPath(import.meta.url)), 'cc-nexs-cli.mjs');
   const record = (...flags) => spawnSync(process.execPath, [cli, 'record-plan-review', '20c', '--progress', high.progressFile, ...flags], { cwd: high.root, encoding: 'utf8' });
   const setState = (state) => { const p = readProgressV2(high.progressFile); p.state = state; writeProgressV2(high.progressFile, p); };
-  const plan = (lv, prose = 'Design: reuse the export service.') => writeLeanPlan(high.docs, [prose, '| T-001 | AC-001 | api/src/export.ts |', lv, '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
+  const plan = (lv, prose = 'Design: reuse the export service.') => writeLeanPlan(high.docs, [prose, '| T-001 | AC-001 | api | api/src/export.ts |', lv, '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
   plan('| LV-001 | AC-001 | targeted test | npm test |');
   assert.equal(record('--passed').status, 0);
 
@@ -321,10 +326,10 @@ test('a high plan keeps its passed review across edits outside the requirements,
   fresh.plan_review = null;
   writeProgressV2(changedTasks.progressFile, fresh);
   const recordD = (...flags) => spawnSync(process.execPath, [cli, 'record-plan-review', '20d', '--progress', changedTasks.progressFile, ...flags], { cwd: changedTasks.root, encoding: 'utf8' });
-  writeLeanPlan(changedTasks.docs, ['| T-001 | AC-001 | api/src/export.ts |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
+  writeLeanPlan(changedTasks.docs, ['| T-001 | AC-001 | api | api/src/export.ts |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
   assert.equal(recordD('--passed').status, 0);
   const p = readProgressV2(changedTasks.progressFile); p.state = 'PLANNING'; writeProgressV2(changedTasks.progressFile, p);
-  writeLeanPlan(changedTasks.docs, ['| T-001 | AC-001 | api/src/export.ts, api/src/billing/charge.ts |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
+  writeLeanPlan(changedTasks.docs, ['| T-001 | AC-001 | api | api/src/export.ts, api/src/billing/charge.ts |', '| LV-001 | AC-001 |', '| TV-001 | AC-001 |', '- risk_tier: high', '- delivery_lane: standard', '- test_delivery.api: deploy']);
   assert.match(recordD('--skipped', '--reason', 'small').stderr, /may skip a re-review only when the requirements, task table and classification lines are unchanged/);
 });
 
@@ -498,15 +503,18 @@ for (const initialReleaseState of ['RELEASE_PENDING_HUMAN', 'TEST_RELEASE']) tes
   const fixture = createFeature({ id: '21', mode: 'lean', state: 'PLAN_PENDING_HUMAN' });
   approveFeatureGate({ cwd: fixture.root, featureId: '21', gate: 'plan', approver: 'Plan Owner' });
   const source = { api: bindCandidate(fixture) };
-  recordLocalVerification(fixture.progressFile, { source, status: 'passed', evidence: [{ check: 'regression', result: 'passed', command: 'node check.mjs', exit_code: 0, proof: 'regression passed' }] });
+  recordLocalVerification(fixture.progressFile, { source, status: 'passed', evidence: [{ check: 'LV-001', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'regression passed' }] });
   recordConsolidatedReview(fixture.progressFile, { source, status: 'passed' });
   const release = beginTestRelease(fixture.progressFile, { source });
+  recordTestIntegration(fixture.progressFile, {
+    attemptId: release.attempt.id, repository: 'api', sourceCommit: source.api, targetBranch: 'test', integrationCommit: source.api,
+  });
   completeTestRelease(fixture.progressFile, {
     attemptId: release.attempt.id,
     status: 'succeeded',
     pipeline: { id: 'p1' },
     deployment: { id: 'd1', environment: 'test' },
-    environmentRevision: { api: 'merge123' },
+    environmentRevision: source,
   });
   recordTestVerification(fixture.progressFile, { attemptId: release.attempt.id, result: 'passed', evidence: ['test.json'] });
   const ready = readProgressV2(fixture.progressFile);
@@ -612,12 +620,15 @@ test('Lean release approval fails closed when approved plan scope changed', () =
 test('Hotfix Gateway B binds the same reviewed and test-verified feature candidate', () => {
   const fixture = createFeature({ id: '23', mode: 'hotfix', state: 'HOTFIX_RELEASE_PENDING_HUMAN' });
   const source = { api: bindCandidate(fixture, 'api', 'hotfix candidate\n') };
-  recordLocalVerification(fixture.progressFile, { source, status: 'passed', evidence: [{ check: 'regression', result: 'passed', command: 'node check.mjs', exit_code: 0, proof: 'regression passed' }] });
+  recordLocalVerification(fixture.progressFile, { source, status: 'passed', evidence: [{ check: 'LV-001', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'regression passed' }] });
   recordConsolidatedReview(fixture.progressFile, { source, status: 'passed' });
   const release = beginTestRelease(fixture.progressFile, { source });
+  recordTestIntegration(fixture.progressFile, {
+    attemptId: release.attempt.id, repository: 'api', sourceCommit: source.api, targetBranch: 'test', integrationCommit: source.api,
+  });
   completeTestRelease(fixture.progressFile, {
     attemptId: release.attempt.id, status: 'succeeded', pipeline: { id: 'p-hotfix' },
-    deployment: { id: 'd-hotfix', environment: 'test' }, environmentRevision: { api: 'test-merge' },
+    deployment: { id: 'd-hotfix', environment: 'test' }, environmentRevision: source,
   });
   recordTestVerification(fixture.progressFile, { attemptId: release.attempt.id, result: 'passed', evidence: ['repro passed'] });
   const ready = readProgressV2(fixture.progressFile);
@@ -636,8 +647,11 @@ test('Lean release approval needs no Review for a verified low-risk candidate un
   const fixture = createFeature({ id: '24', mode: 'lean', state: 'PLAN_PENDING_HUMAN' });
   approveFeatureGate({ cwd: fixture.root, featureId: '24', gate: 'plan', approver: 'Plan Owner' });
   const source = { api: bindCandidate(fixture, 'api', 'verified candidate\n') };
-  recordLocalVerification(fixture.progressFile, { source, status: 'passed', evidence: [{ check: 'unit', result: 'passed', command: 'node unit.mjs', exit_code: 0, proof: 'unit passed' }] });
+  recordLocalVerification(fixture.progressFile, { source, status: 'passed', evidence: [{ check: 'LV-001', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'unit passed' }] });
   const release = beginTestRelease(fixture.progressFile, { source });
+  recordTestIntegration(fixture.progressFile, {
+    attemptId: release.attempt.id, repository: 'api', sourceCommit: source.api, targetBranch: 'test', integrationCommit: source.api,
+  });
   completeTestRelease(fixture.progressFile, {
     attemptId: release.attempt.id, status: 'succeeded', pipeline: { id: 'p-24' },
     deployment: { id: 'd-24', environment: 'test' }, environmentRevision: source,
@@ -678,6 +692,12 @@ function withPresetEnv(fixture, fn) {
 
 function createEnvironmentBlockedCandidate(mode, id, { mergeTest = false } = {}) {
   const fixture = createFeature({ id, mode, state: mode === 'lean' ? 'PLAN_PENDING_HUMAN' : 'HOTFIX_TEST_VERIFYING' });
+  if (mergeTest) {
+    // Both files are in scope so the independent test-history check is exercised.
+    const plan = join(fixture.docs, 'plan.md');
+    writeFileSync(plan, readFileSync(plan, 'utf8').replace('| candidate.txt |', '| candidate.txt other-feature.txt |'));
+    markPlanReviewed(fixture);
+  }
   if (mode === 'lean') approveFeatureGate({ cwd: fixture.root, featureId: id, gate: 'plan', approver: 'Owner' });
   const base = bindCandidate(fixture);
   const repo = join(fixture.root, 'api');
@@ -711,7 +731,7 @@ function createEnvironmentBlockedCandidate(mode, id, { mergeTest = false } = {})
   assigned.repositories.api.worktree = 'api-feature';
   writeProgressV2(fixture.progressFile, assigned);
   recordLocalVerification(fixture.progressFile, {
-    source, status: 'passed', evidence: [{ check: 'repro', result: 'passed', command: 'node repro.mjs', exit_code: 0, proof: 'regression passed' }],
+    source, status: 'passed', evidence: [{ check: 'LV-001', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'regression passed' }],
   });
   recordConsolidatedReview(fixture.progressFile, { source, status: 'passed' });
   const { attempt } = beginTestRelease(fixture.progressFile, { source });
@@ -935,12 +955,7 @@ test('deferred derived bindings route a Test-verified candidate through one bind
     assert.throws(() => runCcNexsCommand(['advance', 'derived', '--from', 'TEST_VERIFIED', '--to', 'TEST_FIXING', '--reason', 'x'.repeat(301)], { cwd: fixture.root }), /at most 300 characters/);
     runCcNexsCommand(['advance', 'derived', '--from', 'TEST_VERIFIED', '--to', 'TEST_FIXING', '--reason', 'bind deferred derived data'], { cwd: fixture.root });
     assert.ok(runCcNexsCommand(['status', 'derived'], { cwd: fixture.root }).taskFiles.endsWith(join('.cc-nexs', 'runtime', 'tasks', 'derived')));
-    assert.equal(runCcNexsCommand(['record-derived-binding', 'derived'], { cwd: fixture.root }).status, 'bound');
-    assert.equal(runCcNexsCommand(['record-derived-binding', 'derived'], { cwd: fixture.root }).alreadyRecorded, true);
-    const bound = readProgressV2(fixture.progressFile);
-    bound.state = 'TEST_VERIFIED';
-    writeProgressV2(fixture.progressFile, bound);
-    assert.notEqual(runCcNexsCommand(['status', 'derived'], { cwd: fixture.root }).next.action, 'bind_derived');
+    assert.throws(() => runCcNexsCommand(['record-derived-binding', 'derived'], { cwd: fixture.root }), /verified source attempt/);
   });
 });
 
@@ -997,7 +1012,7 @@ for (const approvedBefore of [true, false]) test(`a tested candidate that confli
     const head = fixture.git(worktree, ['rev-parse', 'HEAD']);
     assert.throws(() => runBaseRelease({ cwd: fixture.root, featureId: id }), /base release requires BASE_MERGING/);
     recordLocalVerification(fixture.progressFile, {
-      source: { api: head }, status: 'passed', evidence: [{ check: 'build', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'build ok on the synced candidate' }],
+      source: { api: head }, status: 'passed', evidence: [{ check: 'LV-001', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'build ok on the synced candidate' }],
     });
     runCcNexsCommand(['advance', id, '--from', 'IMPLEMENTING', '--to', 'LOCAL_VERIFYING', '--reason', 'synced candidate built'], { cwd: fixture.root });
     const status = runCcNexsCommand(['status', id], { cwd: fixture.root });
@@ -1038,7 +1053,7 @@ test('a carried candidate with anything beyond the base merge is not released on
     fixture.git(worktree, ['add', '.']); fixture.git(worktree, ['commit', '-m', 'sneak in a change']);
     const extra = fixture.git(worktree, ['rev-parse', 'HEAD']);
     fixture.git(fixture.repo, ['update-ref', 'refs/cc-nexs/candidates/api', extra]);
-    recordLocalVerification(fixture.progressFile, { source: { api: extra }, status: 'passed', evidence: [{ check: 'build', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'build ok' }] });
+    recordLocalVerification(fixture.progressFile, { source: { api: extra }, status: 'passed', evidence: [{ check: 'LV-001', result: 'passed', command: 'node build.mjs', exit_code: 0, proof: 'build ok' }] });
     runCcNexsCommand(['advance', 'carry-extra', '--from', 'IMPLEMENTING', '--to', 'LOCAL_VERIFYING', '--reason', 'built'], { cwd: fixture.root });
     const status = runCcNexsCommand(['status', 'carry-extra'], { cwd: fixture.root });
     assert.notEqual(status.next.next, 'BASE_MERGING', 'a candidate that is more than the base merge goes back through review/test');

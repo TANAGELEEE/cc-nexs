@@ -3,16 +3,20 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync 
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep, win32 } from 'node:path';
 
+import { candidateDiff, changesOutsideConflicts } from './git-paths.mjs';
 import { matchAny } from './build-selector.mjs';
 import { gitIdentityEnv, resolveGitIdentity } from './git-identity.mjs';
-import { readProgressV2, recordRepositoryCandidatePrepared } from './progress-v2.mjs';
+import { assertLeanPaths, assertTestResolutionPaths } from './plan-paths.mjs';
+import { releaseScope } from './release-scope.mjs';
+import { appendMutationEvent, assertCandidateMutationAllowed, readProgressV2, recordRepositoryCandidatePrepared, writeProgressV2 } from './progress-v2.mjs';
 
 function git(repo, args, options = {}) {
-  return execFileSync('git', ['-C', repo, ...args], {
+  const output = execFileSync('git', ['-C', repo, ...args], {
     encoding: 'utf8',
     stdio: options.stdio || ['ignore', 'pipe', 'pipe'],
     env: options.env || process.env,
-  }).trim();
+  });
+  return args.includes('-z') ? output : output.trim();
 }
 
 function assertSegment(value, label) {
@@ -38,6 +42,46 @@ export function isWorktreeRegistered(porcelain, worktree, { platform = process.p
   };
   const expected = key(worktree);
   return porcelain.split(/\r?\n/).some((line) => line.startsWith('worktree ') && key(line.slice('worktree '.length)) === expected);
+}
+
+// Follow a moved code worktree only when Git identifies one checkout of
+// the assigned branch under the configured worktree root. Never recreate it
+// or change its files. The docs path anchors the ledger itself.
+export function reconcileAssignedWorktrees(workspace, progress, key, progressFile) {
+  const branch = (progress.mode === 'hotfix' ? 'hotfix/' : 'feature/') + key;
+  const moves = [];
+  for (const [id, assignment] of Object.entries(progress.repositories)) {
+    const docs = id === workspace.docs_repository;
+    if (!docs && progress.delivery?.base?.status === 'succeeded') continue;
+    const repo = workspace.repositories.find(item => item.id === id);
+    const expected = join(workspace.worktree_root, key, id);
+    const recorded = resolve(workspace.projectRoot, assignment?.worktree || '');
+    try {
+      if (!repo || !assignment?.worktree || assignment.branch !== branch) throw new Error('assignment mismatch');
+      const matches = git(repo.absolute_path, ['worktree', 'list', '--porcelain', '-z']).split('\0\0')
+        .map(entry => entry.split('\0')).filter(fields => fields.includes(`branch refs/heads/${branch}`));
+      if (matches.length !== 1) throw new Error('expected one registered checkout');
+      const path = realpathSync(matches[0][0].slice('worktree '.length));
+      const within = relative(realpathSync(workspace.worktree_root), path);
+      assertWithin(realpathSync(workspace.worktree_root), path);
+      if (realpathSync(git(path, ['rev-parse', '--show-toplevel'])) !== path || git(path, ['branch', '--show-current']) !== branch
+          || realpathSync(git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+            !== realpathSync(git(repo.absolute_path, ['rev-parse', '--path-format=absolute', '--git-common-dir']))) {
+        throw new Error('repository or branch mismatch');
+      }
+      if (existsSync(recorded) && realpathSync(recorded) === path && (!docs || recorded === expected)) continue;
+      if (docs || existsSync(recorded)) throw new Error('recorded location is inconsistent');
+      const worktree = relative(workspace.projectRoot, join(workspace.worktree_root, within));
+      moves.push({ repository: id, previous: assignment.worktree, worktree });
+    } catch (error) {
+      throw new Error(`[cc-nexs] cannot resume ${id}: restore the assigned worktree ${recorded} on ${branch} (${error.message})`);
+    }
+  }
+  if (moves.length) {
+    for (const move of moves) progress.repositories[move.repository].worktree = move.worktree;
+    appendMutationEvent(progress, { type: 'workspace.worktrees_relocated', actor: 'git-custodian', data: { moves } });
+    writeProgressV2(progressFile, progress);
+  }
 }
 
 function refExists(repo, ref) {
@@ -173,16 +217,9 @@ export function createWorkspaceWorktrees(workspace, {
 
 // Use the actual tree diff, including both sides of a rename, for risk. Keep the
 // per-commit staged list separate for ownership, the event ledger and CLI output.
-export function candidateDiff(repo, baseCommit, commit) {
-  if (!baseCommit) return {};
-  if (![baseCommit, commit].every((sha) => /^[a-f0-9]{40,64}$/.test(sha))) throw new Error('[cc-nexs] invalid candidate diff commit');
-  const paths = execFileSync('git', ['-C', repo, 'diff', '--no-renames', '--name-only', '-z', baseCommit, commit, '--'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  }).split('\0').filter(Boolean);
-  return { baseCommit, paths };
-}
+export { candidateDiff } from './git-paths.mjs';
 
-export function commitCandidate({ repositoryId, repo, worktree, branch, featureKey, paths, message, progressFile = null, finalDocs = false }) {
+export function commitCandidate({ repositoryId, repo, worktree, branch, featureKey, paths, compileOnly = [], message, progressFile = null, finalDocs = false }) {
   assertSegment(repositoryId, 'repository id');
   if (!Array.isArray(paths) || paths.length === 0) throw new Error('[cc-nexs] candidate paths are required');
   const registered = git(repo, ['worktree', 'list', '--porcelain']);
@@ -190,12 +227,17 @@ export function commitCandidate({ repositoryId, repo, worktree, branch, featureK
   if (!isWorktreeRegistered(registered, realWorktree)) throw new Error('[cc-nexs] unregistered worktree');
   if (git(worktree, ['branch', '--show-current']) !== branch) throw new Error(`[cc-nexs] worktree branch mismatch: expected ${branch}`);
   const identity = resolveGitIdentity(repo);
-  const assignment = progressFile && !finalDocs ? readProgressV2(progressFile).repositories[repositoryId] : null;
+  const progress = progressFile && !finalDocs ? readProgressV2(progressFile) : null;
+  if (progress) assertCandidateMutationAllowed(progress);
+  const assignment = progress?.repositories[repositoryId];
+  const scope = progress?.mode === 'lean' ? releaseScope(progress, progressFile) : null;
+  if (compileOnly.length && !scope) throw new Error('[cc-nexs] --compile-only applies only to approved Lean tasks');
   const baseCommit = assignment?.candidate?.paths_base || assignment?.base_commit;
   if (baseCommit && (!/^[a-f0-9]{40,64}$/.test(baseCommit) || !isAncestor(worktree, baseCommit, 'HEAD'))) {
     throw new Error(`[cc-nexs] ${repositoryId} worktree does not contain its assigned candidate base`);
   }
-  if (git(worktree, ['diff', '--cached', '--name-only'])) {
+  const stagedPaths = () => git(worktree, ['diff', '--cached', '--name-only', '-z']).split('\0').filter(Boolean);
+  if (stagedPaths().length) {
     throw new Error('[cc-nexs] refusing candidate while unrelated staged changes exist');
   }
   for (const file of paths) {
@@ -205,9 +247,17 @@ export function commitCandidate({ repositoryId, repo, worktree, branch, featureK
       throw new Error(`[cc-nexs] unsafe candidate path: ${file}`);
     }
   }
-  git(worktree, ['add', '--', ...paths]);
-  let staged = git(worktree, ['diff', '--cached', '--name-only']);
-  if (!staged) throw new Error('[cc-nexs] candidate has no staged changes');
+  git(worktree, ['--literal-pathspecs', 'add', '--', ...paths]);
+  let callers;
+  try {
+    if (scope) callers = assertLeanPaths(progress, scope, repositoryId, repo, git(worktree, ['write-tree']), { compileOnly });
+  } catch (error) {
+    // This index was clean before staging. Leave all working files untouched.
+    git(worktree, ['--literal-pathspecs', 'restore', '--staged', '--', ...paths]);
+    throw error;
+  }
+  let staged = stagedPaths();
+  if (!staged.length) throw new Error('[cc-nexs] candidate has no staged changes');
   const candidateRef = `refs/cc-nexs/candidates/${assertSegment(featureKey, 'feature key')}/${repositoryId}`;
   let progressInsideWorktree = false;
   if (progressFile) {
@@ -217,10 +267,10 @@ export function commitCandidate({ repositoryId, repo, worktree, branch, featureK
       progressInsideWorktree = true;
       recordRepositoryCandidatePrepared(progressFile, repositoryId, {
         candidateRef,
-        staged: staged.split('\n'),
+        staged,
       }, { finalDocs });
       git(worktree, ['add', '--', progressRel]);
-      staged = git(worktree, ['diff', '--cached', '--name-only']);
+      staged = stagedPaths();
     }
   }
   const raw = git(worktree, ['diff', '--cached', '--raw']);
@@ -234,11 +284,12 @@ export function commitCandidate({ repositoryId, repo, worktree, branch, featureK
   if (progressFile && !progressInsideWorktree) {
     recordRepositoryCandidatePrepared(progressFile, repositoryId, {
       candidateRef,
-      staged: staged.split('\n'),
+      staged,
+      compileOnly: callers,
       ...candidateDiff(repo, baseCommit, commit),
     }, { finalDocs });
   }
-  return { branch, commit, candidateRef, staged: staged.split('\n') };
+  return { branch, commit, candidateRef, staged };
 }
 
 export function prepareFeatureForMerge({ repo, worktree, branch, baseBranch, candidateRef = null, preserveConflicts = false }) {
@@ -659,7 +710,7 @@ export function classifyMergedWork({ repo, head, baseBranch, fetch = true }) {
   return { status: 'unmerged', commits: lines.length, equivalent: lines.length - missing.length, missing };
 }
 
-export function resolveTestIntegrationConflict({ repo, worktree, targetBranch, sourceCommit, targetBefore }) {
+export function resolveTestIntegrationConflict({ repo, worktree, targetBranch, sourceCommit, targetBefore, progress, repositoryId }) {
   assertSegment(targetBranch, 'test branch');
   const commonDir = path => realpathSync(git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
   if (commonDir(repo) !== commonDir(worktree)) throw new Error('[cc-nexs] conflict worktree belongs to another repository');
@@ -669,7 +720,8 @@ export function resolveTestIntegrationConflict({ repo, worktree, targetBranch, s
     if (mergeHead !== sourceCommit || git(worktree, ['rev-parse', 'HEAD']) !== targetBefore) throw new Error('[cc-nexs] test merge no longer matches recorded source and target');
     const unresolved = git(worktree, ['diff', '--name-only', '--diff-filter=U', '-z']).split('\0').filter(Boolean);
     if (unresolved.length) throw new Error(`[cc-nexs] unresolved test integration files remain: ${unresolved.join(', ')}`);
-    // The Developer stages only resolved paths; never sweep unrelated files into the merge.
+    const extra = changesOutsideConflicts(repo, targetBefore, sourceCommit, git(worktree, ['write-tree']));
+    assertTestResolutionPaths(progress, repositoryId, extra);
     const identity = resolveGitIdentity(repo);
     git(worktree, ['-c', 'rerere.enabled=true', 'commit', '--no-edit'], { env: gitIdentityEnv(identity) });
   }
@@ -677,6 +729,8 @@ export function resolveTestIntegrationConflict({ repo, worktree, targetBranch, s
   const parents = git(worktree, ['show', '-s', '--format=%P', 'HEAD']).split(' ');
   if (parents.length !== 2 || parents[0] !== targetBefore || parents[1] !== sourceCommit) throw new Error('[cc-nexs] resolved test integration must preserve both recorded parents');
   if (git(worktree, ['status', '--porcelain'])) throw new Error('[cc-nexs] conflict worktree must be clean before push');
+  // A resumed resolution may already have been committed outside this command.
+  assertTestResolutionPaths(progress, repositoryId, changesOutsideConflicts(repo, targetBefore, sourceCommit, integrationCommit));
   try {
     git(worktree, ['push', 'origin', `${integrationCommit}:refs/heads/${targetBranch}`]);
   } catch (error) {

@@ -84,10 +84,10 @@ The Judge ends the Review section with exactly one fenced block, after the prose
 - `round`: `consolidated`, `closure`, or `gateway-b-delta`, matching the Review being recorded.
 - `candidate`: every repository commit of the exact candidate the parent injected, nothing else.
 - `reviewers`: every reviewer of this round with its executor and the model it ran on, exactly as `review-panel` reports their stored results; a consolidated round lists the whole panel, a closure or delta lists its one reviewer.
-- `found_by`: the reviewer ids that reported the finding; a finding several reviewers reported independently lists all of them.
+- `found_by`: the reviewer ids that reported the finding; list all reporters. Preserve an original location, anchor and command. For merged reports with different reproductions, add `"duplicates":[{"reviewer":"r2","id":"F-7"}]` using the original IDs.
 - `anchor`: an approved `AC-…` id, `contract`, `data`, `security`, `regression`, or `evidence-mismatch`.
 - `evidence.kind`: `run` with `command`, `observed`, and `expected`; or `trace` with `refs` (file:line or evidence ids) for findings no run demonstrated.
-- `judge.verdict`: `confirmed` (the rerun shows the failure), `refuted` (the rerun shows correct behavior, or the claim is false), or `plausible` (the rerun is inconclusive). Set it on every P0/P1 finding.
+- `judge.verdict`: `confirmed` (the rerun shows the failure), `refuted` (the rerun shows correct behavior, or the claim is false), or `plausible` (the rerun is inconclusive). Set it on every P0/P1 finding and include `judge.rerun` for each reported run.
 - Finding ids are unique within the block; a closure keeps the original ids for findings it rechecks.
 
 The controller reads only the last block, checks the candidate, checks that the reviewers match `review.panel` and that each one stored its own result for this round and candidate on the model listed, and derives the Review status: confirmed run-proven P0/P1 and unrefuted `evidence-mismatch` findings block; other P0/P1 findings are unproven or refuted; P2/P3 are advisory; malformed findings are rejected without blocking. The conclusion line must agree with that rule.

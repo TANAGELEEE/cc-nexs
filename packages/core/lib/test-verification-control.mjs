@@ -6,12 +6,13 @@ import { transitionMarkdown } from './progress-io.mjs';
 import { extractApprovalScope } from './plan-contract.mjs';
 import { extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs';
 import { appendProgressEvent, deferredChecksForAttempt, readProgressV2, recordTestVerification } from './progress-v2.mjs';
-import { preflightTestRelease } from './test-release.mjs';
+import { preflightTestRelease, readFeatureConfig } from './test-release.mjs';
 import { acceptanceCheckIds, insertVerificationSection, mergeShardResults, renderShardedVerification } from './verification-shards.mjs';
-import { assertCheckEvidence, verificationCoverage } from './verification-evidence.mjs';
+import { assertCheckEvidence, assertVerificationIdentity, verificationCoverage, verificationDecisions, verificationScopeHash } from './verification-evidence.mjs';
 import { mergeVerifierResults, renderPanelVerification, resolveVerifyPanel, verificationStrategy, verifyPanelModels } from './verification-panel.mjs';
 import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
-import { detectRuntime } from './runtime-resolver.mjs';
+import { resolveFeatureModelRouting } from './model-routing.mjs';
+import { detectRuntime, resolveRoleRuntime } from './runtime-resolver.mjs';
 
 export function recordEnvironmentVerification({ cwd = process.cwd(), featureId, progressPath = null, status, attemptId = null, evidence = [], shards = null, verifiers = null, confirmations = [], runtime = detectRuntime() } = {}) {
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
@@ -30,12 +31,11 @@ export function recordEnvironmentVerification({ cwd = process.cwd(), featureId, 
   if (!expectedStates.includes(progress.state)) {
     throw new Error(`[cc-nexs] environment verification requires an active test-verifying state, found ${progress.mode}/${progress.state}`);
   }
-  const latestAttempt = progress.delivery?.test?.attempts?.at(-1);
-  const attempt = attemptId
-    ? progress.delivery?.test?.attempts?.find((item) => item.id === attemptId)
-    : latestAttempt;
+  const attempt = progress.delivery?.test?.attempts?.at(-1);
   if (!attempt) throw new Error('[cc-nexs] no test release attempt is available');
-  if (attempt !== latestAttempt) throw new Error('[cc-nexs] only the latest test release attempt may be verified');
+  if (!attemptId || attempt.id !== attemptId || attempt.invalidated_at) {
+    throw new Error('[cc-nexs] specify --attempt with the latest deployed attempt ID from verify-panel');
+  }
   if (JSON.stringify(sortedObject(attempt.source)) !== JSON.stringify(sortedObject(context.source))) {
     throw new Error('[cc-nexs] test verification candidate no longer matches the current immutable refs');
   }
@@ -44,9 +44,14 @@ export function recordEnvironmentVerification({ cwd = process.cwd(), featureId, 
   }
   if (!attempt.environment_revision) throw new Error('[cc-nexs] test verification requires an environment_revision');
   const planFile = join(dirname(progressFile), 'plan.md');
-  const { scope, requiredChecks, deferred } = acceptanceMatrix(progress, progressFile);
-  const verify = loadCandidateConfig(context.workspaceRoot).mergedVerify;
-  const panel = resolveVerifyPanel(verify, runtime);
+  const { scope, requiredChecks, deferred, completed } = acceptanceMatrix(progress, progressFile);
+  const config = loadCandidateConfig(context.workspaceRoot);
+  const panel = verificationPanel(config, progress, progressFile, runtime);
+  assertVerificationIdentity(attempt, [
+    ...evidence, ...confirmations, ...(shards || []), ...(verifiers || []),
+    ...(shards || []).flatMap(shard => shard?.evidence || []),
+    ...(verifiers || []).flatMap(verifier => verifier?.checks || []),
+  ], verificationScopeHash(progress));
   if (panel.length && !verifiers && status !== 'manual_required') {
     throw new Error('[cc-nexs] a configured verification panel requires --verifier-json for each member');
   }
@@ -60,7 +65,7 @@ export function recordEnvironmentVerification({ cwd = process.cwd(), featureId, 
   let panelResult = null;
   if (verifiers) {
     if (shards || status || evidence.length > 0) throw new Error('[cc-nexs] a verification panel derives status and evidence; do not combine --verifier-json with --shard-json, a status flag, or --evidence');
-    panelResult = mergeVerifierResults(verifiers, { requiredChecks, confirmations, panel, strategy: verificationStrategy(verify) });
+    panelResult = mergeVerifierResults(verifiers, { requiredChecks, confirmations, panel, strategy: verificationStrategy(config.mergedVerify) });
     status = panelResult.status;
     evidence = panelResult.evidence;
   }
@@ -75,12 +80,18 @@ export function recordEnvironmentVerification({ cwd = process.cwd(), featureId, 
     const { type, ...details } = item;
     return { ...details, result: 'not_run' };
   });
+  if (result !== 'manual_required' && completed.length) {
+    const reported = new Set(decisions.map(row => row.check));
+    const keep = new Set(completed.filter(row => !reported.has(row.check)).map(row => row.check));
+    decisions.push(...completed.filter(row => keep.has(row.check)));
+    evidence = [...attempt.supplement.evidence.filter(row => keep.has(row.check)), ...evidence];
+  }
   assertVerificationBlocker(result, evidence, decisions);
   if (result === 'blocked') assertCompleteFailureRecord(decisions, requiredChecks);
   const coverage = result === 'manual_required' ? null
     : verificationCoverage({ progress, scope, requiredChecks, deferred, decisions, status: result });
   const actor = progress.mode === 'hotfix' ? 'hotfix-verifier' : progress.mode === 'lean' ? 'lean-verifier' : 'verifier';
-  let after = recordTestVerification(progressFile, { attemptId: attempt.id, result, evidence, actor, coverage, expectedRevision: progress.revision });
+  let after = recordTestVerification(progressFile, { attemptId: attempt.id, result, evidence, actor, coverage, models: panelResult?.models, runtime, expectedRevision: progress.revision });
   if (shards) {
     const section = renderShardedVerification({ attemptId: attempt.id, environmentRevision: attempt.environment_revision, status: result, evidence });
     writeFileSync(planFile, insertVerificationSection(readFileSync(planFile, 'utf8'), section));
@@ -191,7 +202,32 @@ function acceptanceMatrix(progress, progressFile) {
   }
   const attempt = progress.delivery?.test?.attempts?.at(-1);
   const deferred = deferredChecksForAttempt(progress, attempt).map((item) => item.check);
-  return { scope, deferred, requiredChecks: [...new Set([...checks, ...deferred])] };
+  const matrix = [...new Set([...checks, ...deferred])];
+  const saved = attempt?.supplement?.evidence || [];
+  const completed = verificationDecisions(saved).filter(row => matrix.includes(row.check)
+    && ['passed', 'carried', 'waived'].includes(row.result) && (!deferred.includes(row.check) || row.result === 'passed'));
+  return { scope, deferred, completed, requiredChecks: matrix.filter(check => !completed.some(row => row.check === check)) };
+}
+
+// Dispatch and receipt validation use the same selection, including feature
+// overrides and runtime-specific profile fallbacks. Unpinned roles stay adaptive.
+function verificationPanel(config, progress, progressFile, runtime) {
+  const panel = resolveVerifyPanel(config.mergedVerify, runtime);
+  if (!panel.length) return [];
+  const featureConfig = readFeatureConfig(progressFile);
+  const role = `${progress.mode}-verifier`;
+  const planText = progress.mode === 'lean' ? readFileSync(verificationDocument(progress, progressFile), 'utf8') : '';
+  const options = { models: config.mergedModels, featureConfig, progress, planText };
+  const { models } = resolveFeatureModelRouting(options);
+  let roleSelection = null;
+  if (config.preset?.roles?.definitions?.[role]) {
+    const resolved = resolveRoleRuntime(config.preset, role, runtime, options);
+    if (resolved.model !== 'inherit') {
+      roleSelection = { model: resolved.model, effort: resolved.effort, fallback_models: resolved.fallback_models,
+        source: resolved.model_routing.feature_override ? 'feature' : 'role' };
+    }
+  }
+  return verifyPanelModels(panel, { runtime, models, roleSelection });
 }
 
 // Which Verifiers to dispatch on the same matrix and revision, and on which models.
@@ -199,10 +235,13 @@ export function verifyPanelStatus({ cwd = process.cwd(), featureId, progressPath
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
   const config = loadCandidateConfig(findWorkspaceRoot(cwd, progressFile));
   const progress = readProgressV2(progressFile);
-  const panel = resolveVerifyPanel(config.mergedVerify, runtime);
+  const latest = progress.delivery?.test?.attempts?.at(-1);
+  const attempt = latest && !latest.invalidated_at && latest.environment_revision ? latest : null;
   return {
     kind: 'verify-panel', feature: progress.feature, runtime,
-    verifiers: verifyPanelModels(panel, { runtime, models: config.mergedModels }),
+    attempt: attempt?.id || null, environment_revision: attempt?.environment_revision || null,
+    candidate_fingerprint: attempt?.fingerprint || null, scope_sha256: verificationScopeHash(progress),
+    verifiers: verificationPanel(config, progress, progressFile, runtime),
     strategy: verificationStrategy(config.mergedVerify),
     checks: acceptanceMatrix(progress, progressFile).requiredChecks,
   };

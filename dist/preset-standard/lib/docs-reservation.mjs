@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
-import { recordPublishedFeatureReservation } from './feature-reservation.mjs';
+import { assertPublishableId, docFeatureId, localReservationIds, recordPublishedFeatureReservation, sameFeatureId } from './feature-reservation.mjs';
 import { gitIdentityEnv, resolveGitIdentity } from './git-identity.mjs';
 
 function git(repo, args, options = {}) {
@@ -33,17 +33,20 @@ function fetchBase(repo, branch) {
 
 function remoteFeatureDirs(repo, baseCommit) {
   try {
-    return git(repo, ['ls-tree', '-d', '--name-only', `${baseCommit}:doc`]).split('\n').filter(Boolean);
-  } catch {
-    return [];
+    return git(repo, ['ls-tree', '-d', '--name-only', '-z', `${baseCommit}:doc`]).split('\0').filter(Boolean);
+  } catch (error) {
+    const entry = git(repo, ['ls-tree', baseCommit, '--', 'doc']);
+    if (!entry) return [];
+    if (entry.startsWith('120000 ')) throw new Error('[cc-nexs] refusing to reserve a feature through a doc symlink');
+    throw error;
   }
 }
 
 function allocateId(names) {
   const numeric = names.map((name) => name.match(/^(\d+)\./)?.[1]).filter(Boolean);
-  const max = numeric.length ? Math.max(...numeric.map(Number)) : 0;
+  const max = numeric.reduce((n, value) => BigInt(value) > n ? BigInt(value) : n, 0n);
   const width = Math.max(2, ...numeric.map((value) => value.length));
-  return String(max + 1).padStart(width, '0');
+  return String(max + 1n).padStart(width, '0');
 }
 
 function readMarker(repo, baseCommit, featureId, featureSlug) {
@@ -108,19 +111,23 @@ export function publishDocsReservation(workspace, {
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const baseCommit = fetchBase(docs.absolute_path, baseBranch);
     const names = remoteFeatureDirs(docs.absolute_path, baseCommit);
-    const chosenId = featureId || allocateId(names);
-    const sameId = names.find((name) => name.startsWith(`${chosenId}.`));
+    const chosenId = featureId || allocateId([...names, ...localReservationIds(workspace).map(id => id + '.')]);
+    const matches = names.filter(name => sameFeatureId(docFeatureId(name), chosenId));
+    if (matches.length > 1) throw new Error(`[cc-nexs] duplicate feature id on origin/${baseBranch}: ${matches.join(', ')}`);
+    const [sameId] = matches;
     if (sameId) {
-      const marker = readMarker(docs.absolute_path, baseCommit, chosenId, featureSlug);
-      if (sameId === `${chosenId}.${featureSlug}` && marker?.feature_slug === featureSlug) {
-        recordPublishedFeatureReservation(workspace, { featureId: chosenId, featureSlug, commit: baseCommit, baseBranch });
-        return { featureId: chosenId, featureSlug, commit: baseCommit, baseBranch, alreadyReserved: true };
+      const reservedId = docFeatureId(sameId);
+      const marker = readMarker(docs.absolute_path, baseCommit, reservedId, featureSlug);
+      if (sameId === `${reservedId}.${featureSlug}` && marker?.feature_id === reservedId && marker.feature_slug === featureSlug) {
+        recordPublishedFeatureReservation(workspace, { featureId: reservedId, featureSlug, commit: baseCommit, baseBranch });
+        return { featureId: reservedId, featureSlug, commit: baseCommit, baseBranch, alreadyReserved: true };
       }
       if (explicitId) throw new Error(`[cc-nexs] feature id already exists on origin/${baseBranch}: ${sameId}`);
       featureId = null;
       continue;
     }
 
+    assertPublishableId(workspace, chosenId, featureSlug);
     const identity = resolveGitIdentity(docs.absolute_path);
     const temp = assertWithin(workspace.worktree_root, join(workspace.worktree_root, '.reservations', randomUUID()));
     mkdirSync(dirname(temp), { recursive: true });

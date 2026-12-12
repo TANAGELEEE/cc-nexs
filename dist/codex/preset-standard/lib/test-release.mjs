@@ -11,9 +11,10 @@ import { configuredPluginRoot } from './config-root.mjs';
 import { jsonValuesEqual } from './canonical-json.mjs';
 import { reviewRequirement, reviewSatisfied } from './review-policy.mjs';
 import { assertLocalCandidateWorktree, loadCandidateConfig } from './candidate-context.mjs';
-import { assertHotfixScopeCurrent, extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs';
+import { assertLeanPaths } from './plan-paths.mjs';
+import { releaseScope } from './release-scope.mjs';
 import { assertCandidateExcludesTestHistory, integrateCandidateToTest, removeIntegrationWorktree, resolveCandidateCommit, resolveDeployedRevision, targetForeignCommits } from './git-custodian.mjs';
-import { approvedPlanDeliveryContract, extractApprovalScope } from './plan-contract.mjs';
+import { approvedPlanDeliveryContract } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import {
   beginTestRelease,
@@ -72,7 +73,6 @@ export function preflightTestRelease({
     if (!allowedStates.includes(progress.state)) {
       throw new Error(`[cc-nexs] hotfix test release requires HOTFIX_TEST_RELEASE readiness, found ${progress.state}`);
     }
-    assertHotfixScopeCurrent(progress, dirname(progressFile));
   } else if (progress.mode === 'hotfix') {
     throw new Error('[cc-nexs] hotfix test release requires the explicit --hotfix control');
   } else if (!(verification
@@ -162,9 +162,9 @@ export function preflightTestRelease({
   }
   const source = Object.fromEntries(repositories.map((repo) => [repo.id, repo.sourceCommit]));
   if (['lean', 'hotfix'].includes(progress.mode)) {
-    const localChecks = extractLocalVerificationChecks(progress.mode === 'lean'
-      ? extractApprovalScope(readFileSync(join(dirname(progressFile), 'plan.md'), 'utf8'))
-      : extractHotfixScope(readFileSync(resolveHotfixDocument(progress, dirname(progressFile)), 'utf8')).raw);
+    const scope = releaseScope(progress, progressFile);
+    for (const item of repositories) assertLeanPaths(progress, scope, item.id, item.repo, item.sourceCommit);
+    const localChecks = extractLocalVerificationChecks(scope);
     assertRecordedLocalVerification(progress, { source: source, fingerprint: releaseFingerprint(source), expectedChecks: localChecks });
   }
   if (hotfix) assertHotfixReleaseEvidence(progress, source, config.mergedReview);
@@ -273,6 +273,7 @@ export function runTestRelease({
       source: context.source,
       environment: context.release.environment || 'test',
       target: context.progress.delivery.test.target || null,
+      deployTargets: Object.fromEntries(context.deployRepositories.map(item => [item.id, item.targetBranch])),
       retry,
       expectedRevision: context.progress.revision,
     });
@@ -691,7 +692,7 @@ export function resolveTestReleasePolicy({ progress, featureConfig, configured, 
   return progress.delivery.test?.policy || configured || 'manual';
 }
 
-function readFeatureConfig(progressFile) {
+export function readFeatureConfig(progressFile) {
   const file = join(dirname(progressFile), 'config.json');
   if (!existsSync(file)) return {};
   try { return JSON.parse(readFileSync(file, 'utf8')); }

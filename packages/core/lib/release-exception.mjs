@@ -1,4 +1,6 @@
-import { assertTestAttemptNotInvalidated, assertDeferredChecksClosed, candidateFingerprint, deploymentContainsIntegration } from './progress-v2.mjs';
+import { assertVerificationBinding } from './release-evidence.mjs';
+import { verificationScopeHash } from './verification-evidence.mjs';
+import { assertTestAttemptNotInvalidated, assertDeferredChecksClosed, candidateFingerprint } from './progress-v2.mjs';
 import { jsonValuesEqual } from './canonical-json.mjs';
 import { assertRecordedLocalVerification } from './local-evidence.mjs';
 import { reviewRequirement, reviewSatisfied } from './review-policy.mjs';
@@ -36,6 +38,7 @@ export function assertReleaseExceptionCurrent(progress, binding, review = {}) {
   }, review);
   const attempt = progress.delivery.test.attempts.at(-1);
   if (!jsonValuesEqual(rebuilt, exception)
+    || (progress.mode === 'lean' ? binding.plan_binding : binding.hotfix_scope_binding) !== verificationScopeHash(progress)
     || binding.test_attempt !== attempt.id
     || binding.candidate_fingerprint !== attempt.fingerprint
     || !jsonValuesEqual(binding.source, attempt.source)
@@ -61,16 +64,7 @@ function assertExceptionPrerequisites(progress, review) {
   if (Object.keys(attempt.source || {}).length === 0 || attempt.fingerprint !== fingerprint) {
     throw new Error('[cc-nexs] test exception candidate fingerprint is invalid');
   }
-  if (!attempt.pipeline || Object.keys(attempt.pipeline).length === 0
-    || attempt.deployment?.environment !== (attempt.environment || 'test')
-    || !attempt.environment_revision || Object.keys(attempt.integrations || {}).length === 0
-    || Object.entries(attempt.integrations).some(([repository, integration]) => (
-      !integration.integrationCommit
-      || integration.sourceCommit !== attempt.source[repository]
-      || !deploymentContainsIntegration(attempt.environment_revision[repository], attempt.environment_revision_proof?.[repository], integration.integrationCommit)
-    ))) {
-    throw new Error('[cc-nexs] test exception requires deployment evidence for the exact integrated test revision');
-  }
+  assertVerificationBinding(progress, attempt);
   if (!['passed', 'deferred_to_test'].includes(progress.local_verification?.status)) {
     throw new Error('[cc-nexs] test exception requires passed local verification for the same candidate');
   }

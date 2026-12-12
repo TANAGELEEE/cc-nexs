@@ -1,13 +1,37 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 
 import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
 import { loadWorkspaceConfig } from './config-loader.mjs';
-import { cleanupMergedWorktree, createWorkspaceWorktrees } from './git-custodian.mjs';
+import { docFeatureId, sameFeatureId } from './feature-reservation.mjs';
+import { reconcileAssignedWorktrees, cleanupMergedWorktree, createWorkspaceWorktrees } from './git-custodian.mjs';
 import { resolveHotfixDocument } from './hotfix-contract.mjs';
 import { createProgressV2, readProgressV2, recordRepositoryAssignments, writeProgressV2 } from './progress-v2.mjs';
 import { fillTaskTemplate, taskTemplates } from './task-templates.mjs';
 import { transitionMarkdown } from './progress-io.mjs';
+
+function relatedFeaturePath(worktree, relatedFeature) {
+  const dir = join(worktree, 'doc');
+  const matches = lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
+    ? readdirSync(dir, { withFileTypes: true }).filter(entry =>
+      entry.isDirectory() && sameFeatureId(docFeatureId(entry.name), relatedFeature)) : [];
+  const ambiguous = '[cc-nexs] related feature must identify one existing docs directory; use --bug-file to resolve ambiguity';
+  if (matches.length !== 1) throw new Error(ambiguous);
+  const { name } = matches[0];
+  // Older directories have no marker. When identity was recorded, do not
+  // let a renamed directory silently redirect a BUG to another requirement.
+  for (const file of ['.cc-nexs-reservation.json', 'progress.json']) {
+    const path = join(dir, name, file);
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) continue;
+    if (!info.isFile()) throw new Error(ambiguous);
+    let record;
+    try { record = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(ambiguous); }
+    const id = file === 'progress.json' ? record?.feature?.id : record?.feature_id;
+    if (!sameFeatureId(id, relatedFeature)) throw new Error(ambiguous);
+  }
+  return `doc/${name}`;
+}
 
 export function initializeHotfix({ cwd = process.cwd(), slug, description, bugKey = null, relatedFeature = null, repositoryIds = [], bugFile = null } = {}) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(slug || '')) throw new Error('[cc-nexs] Hotfix slug must be lowercase letters, digits, and hyphens');
@@ -23,9 +47,10 @@ export function initializeHotfix({ cwd = process.cwd(), slug, description, bugKe
   const progressFile = join(stateDir, 'progress.json');
   if (existsSync(progressFile)) {
     const progress = readProgressV2(progressFile);
-    if (progress.feature.slug !== slug || progress.mode !== 'hotfix') throw new Error('[cc-nexs] BUG key belongs to another task');
+    if (progress.feature.id !== key || progress.feature.slug !== slug || progress.mode !== 'hotfix') throw new Error('[cc-nexs] BUG key belongs to another task');
     const document = resolveHotfixDocument(progress, stateDir);
     if (!existsSync(document) || !progress.repositories?.[workspace.docs_repository]?.branch || !existsSync(join(stateDir, 'config.json')) || !existsSync(join(stateDir, 'progress.md'))) throw new Error('[cc-nexs] incomplete Hotfix initialization; inspect the recorded task before resuming');
+    reconcileAssignedWorktrees(workspace, progress, key, progressFile);
     return { kind: 'hotfix-init', feature: progress.feature, progressFile, document, resumed: true };
   }
   if (existsSync(stateDir)) throw new Error('[cc-nexs] incomplete Hotfix initialization; inspect the existing state directory before retrying');
@@ -44,10 +69,7 @@ export function initializeHotfix({ cwd = process.cwd(), slug, description, bugKe
     const docs = assignments.find((item) => item.repository === workspace.docs_repository);
     let documentPath = bugFile;
     if (!documentPath && relatedFeature !== null) {
-      const dir = join(docs.worktree, 'doc');
-      const matching = existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith(`${relatedFeature}.`)) : [];
-      if (matching.length !== 1) throw new Error('[cc-nexs] related feature must identify one existing docs directory; use --bug-file to resolve ambiguity');
-      documentPath = `doc/${matching[0]}/bugs/BUG-${key}.md`;
+      documentPath = `${relatedFeaturePath(docs.worktree, relatedFeature)}/bugs/BUG-${key}.md`;
     }
     documentPath ||= `hotfix/${key}/BUG-001.md`;
     const document = resolveHotfixDocument({ hotfix_document: { repository: workspace.docs_repository, path: documentPath }, repositories: { [workspace.docs_repository]: { worktree: relative(root, docs.worktree) } } }, stateDir);

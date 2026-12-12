@@ -30,14 +30,19 @@ export function extractLocalVerificationChecks(scope) {
     const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/)
       .map((cell) => cell.trim().replace(/\\\|/g, '|').replace(/^`(.*)`$/, '$1'));
     if (cells[0] === 'Check') {
-      commandColumn = cells.findIndex((cell) => ['命令/Driver', 'Command/Driver', 'Command'].includes(cell));
+      const isCommand = (cell) => ['命令/Driver', 'Command/Driver', 'Command'].includes(cell);
+      if (cells.filter(isCommand).length > 1) throw new Error('[cc-nexs] ambiguous local verification command header');
+      commandColumn = cells.findIndex(isCommand);
       continue;
     }
-    if (commandColumn === -1 || /^:?-+:?$/.test(cells[0])) continue;
+    if (commandColumn === -1 && /^LV-/.test(cells[0])) {
+      throw new Error(`[cc-nexs] local verification matrix row ${cells[0]} requires a Check header and Command, Command/Driver or 命令/Driver column`);
+    }
+    if (commandColumn === -1 || /^:?-+:?$/.test(cells[0]) || /^TV-/.test(cells[0])) continue;
     const check = cells[0];
     const command = cells[commandColumn];
     if (!check || !command || ['-', 'pending'].includes(command) || checks.some((item) => item.check === check)) {
-      throw new Error('[cc-nexs] local verification matrix requires unique Check IDs and exact nonempty commands');
+      throw new Error(`[cc-nexs] local verification matrix requires unique Check IDs and exact nonempty commands at ${check || line.trim()}`);
     }
     // Command rows keep their exact shape so existing contract fingerprints stay valid.
     checks.push({ check, command, ...(BROWSER_COMMAND.test(command) && { method: 'browser' }) });

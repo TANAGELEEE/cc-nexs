@@ -38,7 +38,7 @@ export function syncPlanAmendmentStatus(file, amendment) {
   const next = readFileSync(file, 'utf8').split('\n').map((line) => {
     if (!line.startsWith(prefix)) return line;
     const columns = line.split('|');
-    columns[columns.length - 2] = ` ${amendment.status} `;
+    columns[columns.length - 2] = ` ${amendment.superseded_at ? 'superseded' : amendment.status} `;
     return columns.join('|');
   }).join('\n');
   writeFileSync(file, next, 'utf8');

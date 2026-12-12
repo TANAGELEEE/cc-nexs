@@ -21,6 +21,7 @@ import { recordLeanReview } from './review-control.mjs';
 import { candidateVerifyGuides } from './verify-guide.mjs';
 import { detectRuntime } from './runtime-resolver.mjs';
 import { runCcNexsCommand } from './cc-nexs-cli.mjs';
+import { recordReviewFixture } from '../test/review-fixture.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -182,7 +183,7 @@ test('Lean local verification invokes the configured driver and binds evidence t
     assert.deepEqual(blockedReview.review.finding_counts, { blocking: 1, unproven: 1, refuted: 0, advisory: 0, rejected: 0 });
     assert.deepEqual(blockedReview.events.at(-1).data.finding_counts, { blocking: 1, unproven: 1, refuted: 0, advisory: 0, rejected: 0 });
     assert.deepEqual(blockedReview.review.reviewers, reviewers);
-    assert.deepEqual(blockedReview.review_baseline.blocking, [{ id: 'F-1', summary: 'P1: F-1' }], 'the baseline names the finding a repair must prove with a check of the same id');
+    assert.deepEqual(blockedReview.review_baseline.blocking, [{ id: 'F-1', summary: 'P1: F-1', repository: 'api', location: 'app.txt:1', command: 'git show HEAD:app.txt' }]);
     assert.throws(
       () => recordLeanReview({ cwd: root, featureId: '30', progressPath: progressFile, status: 'passed' }),
       /record it with --document-findings/,
@@ -367,7 +368,7 @@ test('Lean local verification can defer an environment-only backend start to tes
     writeProgressV2(progressFile, incomplete);
     assert.throws(() => recordLeanReview({ cwd: root, featureId: '31', progressPath: progressFile, status: 'passed' }), /deployed manual-verification attempt/);
     writeProgressV2(progressFile, structuredClone(manual));
-    recordLeanReview({ cwd: root, featureId: '31', progressPath: progressFile, status: 'passed' });
+    recordReviewFixture(root, progressFile);
     assert.equal(readProgressV2(progressFile).delivery.test.attempts.at(-1).verification.result, 'manual_required');
 
     recordTestVerification(progressFile, {
@@ -381,7 +382,7 @@ test('Lean local verification can defer an environment-only backend start to tes
     const tested = readProgressV2(progressFile);
     tested.state = 'TEST_VERIFIED';
     writeProgressV2(progressFile, tested);
-    recordLeanReview({ cwd: root, featureId: '31', progressPath: progressFile, status: 'passed' });
+    recordReviewFixture(root, progressFile);
     assert.equal(readProgressV2(progressFile).review.status, 'passed');
 
     writeFileSync(join(docs, 'hotfix.md'), [
@@ -646,7 +647,7 @@ test('a repaired high-risk candidate carries its Review to test unless the repai
       return featureStatus({ cwd: root, featureId: '32', progressPath: progressFile });
     };
     verify('LOCAL_VERIFYING');
-    recordLeanReview({ cwd: root, featureId: '32', progressPath: progressFile, status: 'passed' });
+    recordReviewFixture(root, progressFile);
     const baseline = readProgressV2(progressFile).review_baseline;
     assert.equal(baseline.status, 'passed');
     assert.deepEqual(baseline.source, { api: reviewed });

@@ -50,8 +50,10 @@ export function reviseHotfix({ cwd = process.cwd(), featureId, progressPath = nu
   progress.gates = { ...progress.gates, plan: { approved: false, binding: null }, release: { approved: false, binding: null } };
   progress.local_verification = { ...progress.local_verification, status: 'idle', candidate_fingerprint: null, context: null };
   progress.review = { status: 'idle', candidate_fingerprint: null, reviewed_commits: {}, blocking_findings: [], closure_attempts: 0, gateway_b_delta_attempts: 0 };
+  progress.base_sync = null;
   progress.delivery.test.status = 'idle';
   for (const attempt of progress.delivery.test.attempts) {
+    delete attempt.reusable_deployment;
     attempt.invalidated_at ||= timestamp;
     attempt.invalidation_reason ||= 'Hotfix scope revision requires fresh acceptance';
   }

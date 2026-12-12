@@ -191,7 +191,7 @@ test('test release integrates candidates, invokes structured driver, records evi
     }],
   };
   writeProgressV2(progressFile, progress);
-  writeFileSync(join(reqDir, 'config.json'), '{"mode":"full","release":{"test":"inherit"}}\n');
+  writeFileSync(join(reqDir, 'config.json'), '{"mode":"lean","release":{"test":"inherit"}}\n');
 
   try {
     assert.throws(
@@ -334,7 +334,7 @@ test('test release integrates candidates, invokes structured driver, records evi
       /worktree must be clean at exact candidate/,
     );
     rmSync(latePoison);
-    const record = (...args) => runCcNexsCommand(['record-test-verification', '05', '--progress', progressFile, ...args], { cwd: root });
+    const record = (...args) => runCcNexsCommand(['record-test-verification', '05', '--attempt', resumed.attempt.id, '--progress', progressFile, ...args], { cwd: root });
     const pass = (check) => JSON.stringify({ check, result: 'passed', proof: 'hybrid smoke passed' });
     const both = ['--passed', '--evidence-json', pass('TV-001'), '--evidence-json', pass('TV-002')];
     assert.throws(() => record('--passed', '--evidence', 'prose only'), /structured evidence/);
@@ -376,7 +376,7 @@ test('test release integrates candidates, invokes structured driver, records evi
 
     const verifierJson = (id, result) => JSON.stringify({ verifier: id, model: `model-${id}`, checks: [{ check: 'TV-001', result, proof: `${id} saw ${result}` }, JSON.parse(pass('TV-002'))] });
     assert.throws(
-      () => runCcNexsCommand(['record-test-verification', '05', '--verifier-json', verifierJson('v1', 'failed'), '--verifier-json', verifierJson('v2', 'passed'), '--progress', progressFile], { cwd: root }),
+      () => runCcNexsCommand(['record-test-verification', '05', '--attempt', completed.attempt.id, '--verifier-json', verifierJson('v1', 'failed'), '--verifier-json', verifierJson('v2', 'passed'), '--progress', progressFile], { cwd: root }),
       /rerun these checks with another Verifier.*TV-001 \(failed only by v1\)/,
     );
     assert.equal(readProgressV2(progressFile).delivery.test.attempts.at(-1).verification ?? null, null, 'a disputed panel records nothing');
@@ -386,12 +386,12 @@ test('test release integrates candidates, invokes structured driver, records evi
       /--shard-json derives status/,
     );
     assert.throws(
-      () => runCcNexsCommand(['record-test-verification', '05', '--blocked', '--evidence', 'smoke failed', '--progress', progressFile], { cwd: root }),
+      () => runCcNexsCommand(['record-test-verification', '05', '--attempt', completed.attempt.id, '--blocked', '--evidence', 'smoke failed', '--progress', progressFile], { cwd: root }),
       /needs at least one failed check/,
       'a blocked Lean verification reports structured checks, not one line of prose',
     );
     const sharded = runCcNexsCommand([
-      'record-test-verification', '05', '--shard-json', shardJson('code', 'passed'), '--shard-json', shardJson('other', 'blocked'), '--progress', progressFile,
+      'record-test-verification', '05', '--attempt', completed.attempt.id, '--shard-json', shardJson('code', 'passed'), '--shard-json', shardJson('other', 'blocked'), '--progress', progressFile,
     ], { cwd: root });
     assert.equal(sharded.status, 'blocked');
     assert.equal(readProgressV2(progressFile).state, 'TEST_VERIFY_FAILED');
@@ -405,7 +405,7 @@ test('test release integrates candidates, invokes structured driver, records evi
   }
 });
 
-for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-invalidated', 'conflict-superseded', 'conflict-target-advanced', 'receipt-error']) test(`resume recovers the same attempt: ${scenario}`, () => {
+for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-amendment', 'conflict-invalidated', 'conflict-superseded', 'conflict-target-advanced', 'receipt-error']) test(`resume recovers the same attempt: ${scenario}`, () => {
   const root = mkdtempSync(join(tmpdir(), 'cc-nexs-release-resume-running-'));
   const origin = join(root, 'origin.git');
   const code = join(root, 'code');
@@ -462,9 +462,9 @@ for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-inval
 
   mkdirSync(reqDir, { recursive: true });
   const progressFile = join(reqDir, 'progress.json');
-  writeFileSync(join(reqDir, 'requirements.md'), '# Requirements\n');
-  writeFileSync(join(reqDir, 'plan.md'), '# Plan\n\n<!-- APPROVAL-SCOPE START -->\n- risk_tier: low\n- delivery_lane: fast-track\n- test_delivery.code: deploy\n<!-- APPROVAL-SCOPE END -->\n');
-  writeFileSync(join(reqDir, 'config.json'), '{"mode":"full","release":{"test":"inherit"}}\n');
+  writeFileSync(join(reqDir, 'requirements.md'), '# Requirements\n| AC-001 | Resolve feature |\n');
+  writeFileSync(join(reqDir, 'plan.md'), '# Plan\n\n<!-- APPROVAL-SCOPE START -->\n- risk_tier: low\n- delivery_lane: fast-track\n- test_delivery.code: deploy\n| T-001 | AC-001 | code | feature.txt | Implement |\n<!-- APPROVAL-SCOPE END -->\n');
+  writeFileSync(join(reqDir, 'config.json'), '{"mode":"lean","release":{"test":"inherit"}}\n');
   const progress = createProgressV2({ featureId: '06', featureSlug: 'recover', preset: 'preset-standard', mode: 'lean' });
   progress.state = 'TEST_RELEASE';
   progress.gates.plan = { approved: true, binding: gatewayATestBinding(reqDir, { code: 'test' }) };
@@ -504,7 +504,7 @@ for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-inval
       assert.deepEqual(requests.map(request => request.operation), ['release_test_status']);
       return;
     }
-    if (scenario === 'conflict') {
+    if (scenario === 'conflict' || scenario === 'conflict-amendment') {
       writeFileSync(join(code, 'feature.txt'), 'test-only version\n');
       git(code, ['add', '.']); git(code, ['commit', '-m', 'test concurrent change']); git(code, ['push', 'origin', 'test']);
       const conflict = runTestRelease({ cwd: root, featureId: '06', progressPath: progressFile });
@@ -513,7 +513,27 @@ for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-inval
       assert.throws(() => resolveTestConflict({ cwd: root, featureId: '06', progressPath: progressFile }), /unresolved/);
       writeFileSync(join(conflict.worktree, 'feature.txt'), 'feature and test-only version\n');
       git(conflict.worktree, ['add', 'feature.txt']);
-      resolveTestConflict({ cwd: root, featureId: '06', progressPath: progressFile });
+      const resolveConflict = () => resolveTestConflict({ cwd: root, featureId: '06', progressPath: progressFile });
+      if (scenario === 'conflict-amendment') {
+        const run = (command, ...args) => runCcNexsCommand([command, '06', '--progress', progressFile, ...args], { cwd: root });
+        const before = git(origin, ['rev-parse', 'test']);
+        writeFileSync(join(conflict.worktree, 'test.txt'), 'test adapter\n');
+        git(conflict.worktree, ['add', 'test.txt']);
+        assert.throws(resolveConflict, /test-integration amendment: test.txt/);
+        // A manually committed merge must be checked again before pushing.
+        git(conflict.worktree, ['commit', '--no-edit']);
+        assert.throws(resolveConflict, /test-integration amendment: test.txt/);
+        const { amendment } = run('amend-plan', '--ac', 'AC-001', '--target', 'test-integration',
+          '--path', 'code:test.txt', '--reason', 'Align the test-only adapter');
+        assert.throws(resolveConflict, /pending_review/);
+        assert.equal(git(origin, ['rev-parse', 'test']), before);
+        run('record-amendment-review', '--amendment', amendment.id, '--passed');
+      }
+      resolveConflict();
+      if (scenario === 'conflict-amendment') {
+        assert.equal(git(origin, ['show', 'test:test.txt']), 'test adapter');
+        assert.equal(git(code, ['ls-tree', '--name-only', candidateRef, '--', 'test.txt']), '');
+      }
       const resumed = runTestRelease({ cwd: root, featureId: '06', progressPath: progressFile, resume: true });
       assert.equal(resumed.attempt.status, 'succeeded');
       assert.equal(readProgressV2(progressFile).delivery.test.attempts.length, 1);

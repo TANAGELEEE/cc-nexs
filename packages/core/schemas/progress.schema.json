@@ -96,7 +96,7 @@
               "affected_acs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
               "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
               "status": { "enum": ["recorded", "open", "addressed", "approved"] },
-              "from_state": { "enum": ["RELEASE_PENDING_HUMAN", "HOTFIX_RELEASE_PENDING_HUMAN", "TEST_VERIFY_FAILED"] },
+              "from_state": { "enum": ["RELEASE_PENDING_HUMAN", "HOTFIX_RELEASE_PENDING_HUMAN", "PLAN_APPROVED", "IMPLEMENTING", "LOCAL_VERIFY_FAILED", "LOCAL_REVERIFY_FAILED", "REVIEW_FIXING", "TEST_MERGE_CONFLICT", "TEST_VERIFY_FAILED", "TEST_FIXING", "GATEWAY_B_FIXING"] },
               "requested_by": { "type": "string" },
               "requested_at": { "type": "string" },
               "resolved_at": { "type": "string" }
