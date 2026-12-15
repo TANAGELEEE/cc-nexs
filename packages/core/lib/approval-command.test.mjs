@@ -12,6 +12,7 @@ import { runBaseRelease } from './base-release.mjs';
 import { hotfixScopeBinding } from './hotfix-contract.mjs';
 import { planApprovalBinding } from './plan-contract.mjs';
 import {
+  appendMutationEvent,
   beginTestRelease,
   completeTestRelease,
   createProgressV2,
@@ -907,6 +908,30 @@ test('feature discovery follows configured docs and external worktrees after Hot
   assert.equal(resolveFeatureProgress({ cwd: nested, featureId: progress.feature.id }), active);
   rmSync(active);
   assert.equal(resolveFeatureProgress({ cwd: fixture.root, featureId: progress.feature.id }), archived);
+});
+
+test('feature discovery ignores copies in other tasks\' docs worktrees and prefers a newer completed source', () => {
+  const fixture = createFeature({ id: '485', state: 'COMPLETE' });
+  const copy = (key) => {
+    const file = join(fixture.root, '.worktrees', key, 'all-docs', 'doc', '485.demo', 'progress.json');
+    mkdirSync(dirname(file), { recursive: true });
+    copyFileSync(fixture.progressFile, file);
+    return file;
+  };
+  copy('20261204-banana-config');
+  copy('20261204-media-oss');
+  assert.equal(resolveFeatureProgress({ cwd: fixture.root, featureId: '485' }), fixture.progressFile);
+
+  const own = copy('485-demo');
+  const active = readProgressV2(own);
+  active.state = 'BASE_MERGING';
+  writeProgressV2(own, active);
+  assert.equal(resolveFeatureProgress({ cwd: fixture.root, featureId: '485' }), own);
+
+  const merged = readProgressV2(fixture.progressFile);
+  appendMutationEvent(merged, { type: 'delivery.base.reconciled', actor: 'release-controller' });
+  writeProgressV2(fixture.progressFile, merged);
+  assert.equal(resolveFeatureProgress({ cwd: fixture.root, featureId: '485' }), fixture.progressFile);
 });
 
 test('explicit progress paths reject a different task while keeping numeric ID aliases', () => {

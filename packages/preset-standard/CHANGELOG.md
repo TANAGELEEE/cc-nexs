@@ -4,6 +4,10 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Task lookup ignores the copies of a ledger inside other tasks' docs worktrees, which previously made `status`, `next` and other commands fail with multiple matches. A newer completed ledger in the docs source wins over an uncleaned worktree copy.
+
 ## [0.21.1] - 2026-12-12
 
 ### Fixed

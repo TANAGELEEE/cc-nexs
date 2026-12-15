@@ -339,13 +339,30 @@ export function resolveFeatureProgress({ cwd = process.cwd(), featureId, progres
     }
   }
 
-  const unique = dedupePaths(candidates);
+  const worktreeKey = (path) => {
+    for (const root of worktreeRoots) {
+      const rel = relative(root, path);
+      if (rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep)[0];
+    }
+    return null;
+  };
+  // Each task's docs worktree checks out the whole docs repository, so it
+  // also holds stale copies of other tasks' ledgers. Only the task's own
+  // worktree and the docs source can be authoritative.
+  const unique = dedupePaths(candidates).filter((path) => {
+    const key = worktreeKey(path);
+    return key === null || key === String(featureId) || key.startsWith(`${featureId}-`) || sameFeatureId(key.split('-')[0], featureId);
+  });
   if (unique.length === 1) return unique[0];
-  const worktreeMatches = unique.filter((path) => worktreeRoots.some((root) => {
-    const rel = relative(root, path);
-    return rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-  }));
-  if (worktreeMatches.length === 1) return worktreeMatches[0];
+  const worktreeMatches = unique.filter((path) => worktreeKey(path) !== null);
+  if (worktreeMatches.length === 1) {
+    // After a merge the docs source can hold a newer, completed ledger while
+    // an uncleaned worktree still has the pre-merge copy.
+    const sources = unique.filter((path) => worktreeKey(path) === null);
+    const active = readProgressV2(worktreeMatches[0]);
+    const completed = sources.length === 1 ? readProgressV2(sources[0]) : null;
+    return completed?.state === 'COMPLETE' && completed.revision > active.revision ? sources[0] : worktreeMatches[0];
+  }
   if (unique.length === 0) throw new Error(`no progress.json found for feature ${featureId} from ${cwd}`);
   throw new Error(`multiple progress.json files found for feature ${featureId}; pass --progress explicitly:\n${unique.map((path) => `- ${path}`).join('\n')}`);
 }
