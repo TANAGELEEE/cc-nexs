@@ -34,7 +34,7 @@ function assertWithin(root, target) {
 
 // Git prints forward-slash long paths on Windows while realpath returns
 // backslashes, and NTFS paths compare case-insensitively. Only the native
-// realpath expands 8.3 short names such as C:\Users\RUNNER~1.
+// realpath expands 8.3 short names such as RUNNER~1.
 export function isWorktreeRegistered(porcelain, worktree, { platform = process.platform, realpath = realpathSync.native } = {}) {
   const key = (value) => {
     let resolved = value;
