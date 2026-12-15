@@ -11,6 +11,7 @@ All notable changes to cc-nexs will be documented here.
 ### Fixed
 
 - Task lookup ignores the copies of a ledger inside other tasks' docs worktrees, which previously made `status`, `next` and other commands fail with multiple matches. A newer completed ledger in the docs source wins over an uncleaned worktree copy.
+- Worktree registration and local test candidate checks now expand Windows 8.3 short paths, such as a `RUNNER~1` temp directory, before comparing them with the long paths Git prints.
 
 ## [0.21.1] - 2026-12-12
 

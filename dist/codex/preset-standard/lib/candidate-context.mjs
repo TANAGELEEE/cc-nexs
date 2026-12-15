@@ -82,7 +82,7 @@ export function assertLocalCandidateWorktree({ repository, worktree, branch, sou
   } catch (error) {
     throw new Error(`[cc-nexs] cannot inspect local test candidate ${repository}: ${error.message}`);
   }
-  if (realpathSync(topLevel) !== realpathSync(worktree) || actualBranch !== branch || head !== sourceCommit || dirty) {
+  if (realpathSync.native(topLevel) !== realpathSync.native(worktree) || actualBranch !== branch || head !== sourceCommit || dirty) {
     throw new Error(`[cc-nexs] local test candidate ${repository} worktree must be clean at exact candidate ${sourceCommit}`);
   }
 }
