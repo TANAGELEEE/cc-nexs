@@ -23,6 +23,7 @@ export function requestReleaseChanges({
   progressPath = null,
   kind,
   feedback,
+  authorizationEvidence = null,
   affectedAcs = [],
   paths = [],
   actor = null,
@@ -41,6 +42,7 @@ export function requestReleaseChanges({
   const result = recordReleaseChangeRequest(progressFile, {
     kind,
     feedback,
+    authorizationEvidence,
     affectedAcs,
     paths,
     actor: requestedBy,

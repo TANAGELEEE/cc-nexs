@@ -4,6 +4,10 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `request-release-changes --type scope --authorization-evidence <decision>` can return a Lean task from manual acceptance to planning when the user decides the approved checks or ACs must change. The deployment and approvals are retired and Gateway A runs again. Missing input alone still resumes the same attempt.
+
 ### Fixed
 
 - Task lookup ignores the copies of a ledger inside other tasks' docs worktrees, which previously made `status`, `next` and other commands fail with multiple matches. A newer completed ledger in the docs source wins over an uncleaned worktree copy.

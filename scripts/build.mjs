@@ -284,7 +284,7 @@ function deterministicControlBlock(command, cliPath) {
     hotfix: ['Hotfix Control', 'init-hotfix <slug> --description <text>'],
     'revise-hotfix': ['Hotfix Control', 'revise-hotfix <id> --reason <text> --authorization-evidence <text> [--promote-lean]'],
     'release-test': ['Test Release Control', 'release-test <feature-id> [--resume [--wait[=<minutes>]] | --retry] [--dry-run] [--hotfix]'],
-    'request-release-changes': ['Gateway B Change Control', 'request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--ac <id>] [--path <path>]'],
+    'request-release-changes': ['Gateway B Change Control', 'request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--authorization-evidence <text>] [--ac <id>] [--path <path>]'],
     'verify-local': ['Lean/Hotfix Control', 'verify-local <feature-id> [--preflight|--passed|--failed|--deferred-to-test] [--evidence-json <json>]... [--advance]'],
     'approve-plan': ['Approval Control', 'approve-plan <feature-id>'],
     'approve-release': ['Approval Control', 'approve-release <feature-id> [--test-exception --authorization-evidence <text> --reason <text> --environment-evidence <text> --rollback-evidence <text>]'],

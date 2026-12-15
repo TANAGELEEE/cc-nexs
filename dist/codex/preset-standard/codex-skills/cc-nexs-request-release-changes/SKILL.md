@@ -11,4 +11,4 @@ Resolve `../../lib/cc-nexs-cli.mjs` relative to this SKILL.md. Run the CLI from 
 
 ## Deterministic Gateway B Change Control
 
-`node <resolved-cli-path> request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--ac <id>] [--path <path>]`
+`node <resolved-cli-path> request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--authorization-evidence <text>] [--ac <id>] [--path <path>]`

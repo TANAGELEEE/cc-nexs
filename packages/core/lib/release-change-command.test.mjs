@@ -82,6 +82,32 @@ test('a failed test attempt records a scope change in the canonical plan and req
   }
 });
 
+test('manual acceptance returns to planning only on a recorded user scope decision', () => {
+  const current = fixture();
+  try {
+    const progress = readProgressV2(current.progressFile);
+    progress.state = 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY';
+    progress.delivery.test.status = 'deployed_needs_manual_verification';
+    progress.delivery.test.attempts.push({ id: 'test-release-1', status: 'deployed_needs_manual_verification', invalidated_at: null });
+    writeProgressV2(current.progressFile, progress);
+    const request = (extra = {}) => requestReleaseChanges({
+      cwd: current.root, featureId: '42', kind: 'scope', feedback: 'verify the new options with an isolated account', actor: 'product-owner', ...extra,
+    });
+    assert.throws(() => request(), /--authorization-evidence/);
+    assert.throws(() => request({ kind: 'implementation', authorizationEvidence: 'user decision recorded in chat' }), /release-gate changes require/);
+    assert.equal(readProgressV2(current.progressFile).revision, progress.revision);
+
+    const result = request({ authorizationEvidence: 'user decision recorded in chat' });
+    assert.equal(result.state, 'SCOPE_CHANGE_REQUESTED');
+    assert.equal(result.request.authorization_evidence, 'user decision recorded in chat');
+    const after = readProgressV2(current.progressFile);
+    assert.ok(after.delivery.test.attempts[0].invalidated_at);
+    assert.equal(after.gates.plan.approved, false);
+  } finally {
+    rmSync(current.root, { recursive: true, force: true });
+  }
+});
+
 test('Gateway B controller validates canonical documents before mutating progress', () => {
   const current = fixture({ includePlan: false });
   try {

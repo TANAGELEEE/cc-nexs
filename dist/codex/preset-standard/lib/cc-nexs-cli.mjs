@@ -525,6 +525,7 @@ function parseReleaseChangeOptions(args) {
     progressPath: null,
     kind: null,
     feedback: null,
+    authorizationEvidence: null,
     affectedAcs: [],
     paths: [],
     actor: null,
@@ -535,6 +536,8 @@ function parseReleaseChangeOptions(args) {
     else if (token.startsWith('--type=')) options.kind = token.slice('--type='.length);
     else if (token === '--feedback') options.feedback = requireValue(args, ++index, token);
     else if (token.startsWith('--feedback=')) options.feedback = token.slice('--feedback='.length);
+    else if (token === '--authorization-evidence') options.authorizationEvidence = requireValue(args, ++index, token);
+    else if (token.startsWith('--authorization-evidence=')) options.authorizationEvidence = token.slice('--authorization-evidence='.length);
     else if (token === '--ac') options.affectedAcs.push(requireValue(args, ++index, token));
     else if (token.startsWith('--ac=')) options.affectedAcs.push(token.slice('--ac='.length));
     else if (token === '--path') options.paths.push(requireValue(args, ++index, token));
@@ -970,7 +973,7 @@ function printUsage() {
   console.error('  cc-nexs dispatch <feature-id> --role <role> [--role <role>] --reason <text> [--difficulty routine|moderate|complex] [--runtime <claude|codex|pi>] [--context <key>]');
   console.error('  cc-nexs dispatch-result <feature-id> --batch <id> --role <role> --outcome succeeded|task-failed|model-unavailable --evidence <text>');
   console.error('  cc-nexs record-test-verification <feature-id> --shard-json <json> --shard-json <json>... --attempt <id> [--progress <path>]');
-  console.error('  cc-nexs request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--ac <id>] [--path <path>] [--progress <path>]');
+  console.error('  cc-nexs request-release-changes <feature-id> --type <evidence|implementation|scope> --feedback <text> [--authorization-evidence <text>] [--ac <id>] [--path <path>] [--progress <path>]');
   console.error('  cc-nexs release-base <feature-id> [--progress <path>]');
   console.error('  cc-nexs base-preflight <feature-id> [--progress <path>]');
   console.error('  cc-nexs finish-base-sync <feature-id> [--path <repo>:<path>] [--progress <path>]');

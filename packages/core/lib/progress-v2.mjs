@@ -827,6 +827,7 @@ export function recordPlanAmendmentReview(file, { amendmentId, status, blockingF
 export function recordReleaseChangeRequest(file, {
   kind,
   feedback,
+  authorizationEvidence = null,
   affectedAcs = [],
   paths = [],
   actor = 'human',
@@ -853,8 +854,15 @@ export function recordReleaseChangeRequest(file, {
   if (fromExecution && kind === 'evidence') {
     throw new Error('[cc-nexs] record evidence for a blocked delivery with record-test-verification or verify-local');
   }
-  if (progress.state !== pendingState && !fromExecution) {
-    const allowed = progress.mode === 'lean' ? `${pendingState} or ${[...LEAN_SCOPE_RETURN_STATES].join('/')} (scope only)` : pendingState;
+  // Manual acceptance normally waits for missing input on the same deployment.
+  // Only a recorded user decision that the approved checks must change may
+  // discard that deployment and reopen planning.
+  const manualScope = progress.mode === 'lean' && progress.state === 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY' && kind === 'scope';
+  if (manualScope && !authorizationEvidence?.trim()) {
+    throw new Error('[cc-nexs] returning a deployed candidate from manual acceptance to planning requires --authorization-evidence with the user decision');
+  }
+  if (progress.state !== pendingState && !fromExecution && !manualScope) {
+    const allowed = progress.mode === 'lean' ? `${pendingState} or ${[...LEAN_SCOPE_RETURN_STATES, 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'].join('/')} (scope only)` : pendingState;
     throw new Error(`[cc-nexs] release-gate changes require ${allowed}, found ${progress.state}`);
   }
   const fromState = progress.state;
@@ -883,6 +891,7 @@ export function recordReleaseChangeRequest(file, {
     from_state: fromState,
     requested_by: actor,
     requested_at: timestamp,
+    ...(authorizationEvidence?.trim() && { authorization_evidence: authorizationEvidence.trim() }),
   };
   progress.change_requests.items.push(request);
   progress.change_requests.current = kind === 'evidence' ? null : request.id;
