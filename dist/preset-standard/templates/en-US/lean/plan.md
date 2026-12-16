@@ -30,7 +30,7 @@ Record material risks, release order and rollback. Set one delivery target per c
 
 ## Test Environment Acceptance Matrix
 
-Include only checks observable after deployment that test can exercise today. Identify account capabilities, fixtures, preparation and cleanup. Set Test status to `available` with its source or `needs-user` with the exact input; move an `unavailable` check to local verification.
+Include only checks observable after deployment that test can exercise today, using only the Verifier's black-box tools (allowed hosts, a browser or API client, test accounts and admin pages the guide authorizes). Identify account capabilities, fixtures, preparation and cleanup. Set Test status to `available` with its source or `needs-user` with the exact input; move an `unavailable` check to local verification.
 
 | Check | AC | User journey and client | Preconditions | Test status | Pass criteria |
 |---|---|---|---|---|---|
