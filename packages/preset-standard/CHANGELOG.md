@@ -4,6 +4,21 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-16
+
+### Changed
+
+- Test acceptance (TV) covers only outcomes that are observable after deployment and that test can exercise today. Each TV records its preconditions and test status (`available` with a source, `needs-user` with the exact input, or `unavailable`). An `unavailable` check moves to local verification, and a deferred local check follows the same rule. The plan reviewer treats an unsourced or absent TV precondition as an unverifiable check. Gateway A lists local-only ACs and every `needs-user` input.
+- Each check has one observable success condition; a row that bundles several scenarios is split.
+- Verifiers continue on a later test deployment that still contains the candidate instead of waiting, stopping or redeploying. Each attempt asks for human input once. Checks the user declines are recorded as `waived` from that answer, and earlier waivers on the same scope are re-recorded without asking.
+- A blocked Review closure returns to repair automatically. The review circuit breaker stops for a human only when closure attempts reach `review_revision`, now 3 for Lean.
+
+### Fixed
+
+- Verification evidence from a later deployment of the shared test environment was rejected as stale even when that revision still contained the candidate. A task waiting for manual verification could neither record it nor redeploy. The controller now checks the observed revision with Git ancestry and keeps it as `observed_environment_revision`; a revision without the candidate is still rejected.
+- A deferred local check can be closed by the user's waiver at verification and at Gateway B. Previously it required a test pass even when the environment could not run it.
+- The manual verification hint lists every recorded human blocker with its check ID, instead of only the first.
+
 ## [0.21.2] - 2026-12-16
 
 ### Added
