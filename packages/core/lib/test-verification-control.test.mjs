@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { verificationCoverage } from './verification-evidence.mjs';
+import { adoptContainingRevisions, assertVerificationIdentity, verificationCoverage } from './verification-evidence.mjs';
 import test from 'node:test';
 import { assertCompleteFailureRecord, assertVerificationBlocker, verificationResultState } from './test-verification-control.mjs';
 
@@ -78,9 +78,32 @@ test('a single acceptance needs fresh proof, full coverage and separately attrib
   assert.throws(() => check([run, { ...passed('TV-002'), proof: 'N\/A-by-inspection: LV-001' }]), /fresh environment observation/);
   assert.throws(() => check([run, { ...waived('TV-002'), authorization_evidence: '' }]), /authorization_evidence/);
   assert.throws(() => check([waived('TV-001'), waived('TV-002'), passed('extra')]), /fresh environment check/);
-  assert.throws(() => check([run, passed('TV-002'), waived('LV-002')], ['LV-002']), /deferred checks require fresh/);
+  assert.deepEqual(check([run, passed('TV-002'), waived('LV-002')], ['LV-002']).waived, ['LV-002']);
+  assert.throws(() => check([run, passed('TV-002'), { check: 'LV-002', result: 'not_run', reason: 'no stub' }], ['LV-002']), /cannot pass with LV-002 not_run/);
   progress.local_verification.attempts[0].evidence[0].result = 'baseline_failed';
   assert.throws(() => check([run, passed('TV-002')]), /local-only ACs.*AC-001/);
+});
+
+test('evidence from a later test deployment that still contains the candidate is accepted', () => {
+  const attempt = { id: 'a', environment_revision: { web: 'old', api: 'api-1' }, integrations: { web: { integrationCommit: 'merge' }, api: { integrationCommit: 'api-1' } } };
+  const lookups = [];
+  const resolve = (repository, revision, integrationCommit) => {
+    lookups.push(revision);
+    return repository === 'web' && revision === 'newer' && integrationCommit === 'merge' ? { revision: 'newer-full', relation: 'contains' } : null;
+  };
+  const row = (check, environment_revision) => ({ check, result: 'passed', proof: 'p', environment_revision });
+  const later = row('TV-001', { web: 'newer' });
+  const single = { ...row('TV-002', 'newer'), environment_revision: 'newer' };
+  const same = row('TV-003', { web: 'old', api: 'api-1' });
+  const reset = row('TV-004', { web: 'unrelated' });
+  adoptContainingRevisions({ ...attempt, integrations: { web: attempt.integrations.web }, environment_revision: { web: 'old' } }, [single], resolve);
+  adoptContainingRevisions(attempt, [later, same, reset, row('TV-005', { web: 'newer' })], resolve);
+  assert.deepEqual(later, { check: 'TV-001', result: 'passed', proof: 'p', observed_environment_revision: { web: 'newer-full', api: 'api-1' } });
+  assert.deepEqual(single.observed_environment_revision, { web: 'newer-full' });
+  assert.deepEqual(same.environment_revision, { web: 'old', api: 'api-1' });
+  assert.equal(lookups.filter((revision) => revision === 'newer').length, 2, 'each revision is resolved once per attempt');
+  assert.doesNotThrow(() => assertVerificationIdentity(attempt, [later, same]));
+  assert.throws(() => assertVerificationIdentity(attempt, [reset]), /test revision .* does not contain this candidate/);
 });
 
 test('repair carries only an actual previous pass for an unchanged scope and target', () => {

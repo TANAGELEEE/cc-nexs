@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import {
   appendProgressEvent,
+  assertDeferredChecksClosed,
   beginTestRelease,
   completeTestRelease,
   createProgressV2,
@@ -314,6 +315,10 @@ test('Lean rejects mixed failed/deferred evidence and requires every deferral in
       }),
       /must close deferred checks: backend-start/,
     );
+    const current = readProgressV2(file);
+    const waiver = (authorization_evidence) => [{ check: 'backend-start', result: 'waived', authorization_evidence }];
+    assert.doesNotThrow(() => assertDeferredChecksClosed(current, current.delivery.test.attempts.at(-1), waiver('owner e1: skip backend-start')));
+    assert.throws(() => assertDeferredChecksClosed(current, current.delivery.test.attempts.at(-1), waiver(' ')), /must close deferred checks: backend-start/);
     recordTestVerification(file, {
       attemptId: started.attempt.id,
       result: 'passed',

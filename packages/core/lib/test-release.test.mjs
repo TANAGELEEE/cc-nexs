@@ -345,7 +345,15 @@ test('test release integrates candidates, invokes structured driver, records evi
     assert.equal(panel.strategy, 'complementary');
     assert.deepEqual(panel.checks, ['TV-001', 'TV-002']);
     writeFileSync(projectConfigFile, JSON.stringify(verificationOnlyConfig));
-    const verified = record(...both);
+    const integration = readProgressV2(progressFile).delivery.test.attempts.at(-1).integrations.code.integrationCommit;
+    const laterTask = git(code, ['commit-tree', git(code, ['rev-parse', `${integration}^{tree}`]), '-p', integration, '-m', 'another task deployed to test']);
+    git(code, ['push', 'origin', `${laterTask}:refs/heads/test`]);
+    const unrelated = git(code, ['commit-tree', git(code, ['rev-parse', 'origin/master^{tree}']), '-p', 'origin/master', '-m', 'test reset without the candidate']);
+    const seenOn = (revision) => ['--passed', '--evidence-json', JSON.stringify({ check: 'TV-001', result: 'passed', proof: 'hybrid smoke passed', environment_revision: { code: revision } }), '--evidence-json', pass('TV-002')];
+    assert.throws(() => record(...seenOn(unrelated)), /does not contain this candidate's integration/);
+    const verified = record(...seenOn(laterTask.slice(0, 12)));
+    const observed = verified.progress.delivery.test.attempts.at(-1).verification.evidence.find((row) => row.check === 'TV-001');
+    assert.deepEqual([observed.environment_revision, observed.observed_environment_revision], [undefined, { code: laterTask }]);
     assert.deepEqual(verified.coverage, { local: ['regression'], tested: ['TV-001', 'TV-002'], carried: [], waived: [] });
     assert.equal(verified.progress.delivery.test.attempts.at(-1).verification.scope_sha256, verified.progress.gates.plan.binding.combined_sha256);
     assert.equal(verified.status, 'passed');

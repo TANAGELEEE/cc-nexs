@@ -1293,8 +1293,8 @@ export function assertDeferredChecksClosed(progress, releaseAttempt, evidence) {
       item
       && typeof item === 'object'
       && item.check === check
-      && item.result === 'passed'
-      && hasPositiveProof(item)
+      && ((item.result === 'passed' && hasPositiveProof(item))
+        || (item.result === 'waived' && typeof item.authorization_evidence === 'string' && item.authorization_evidence.trim()))
     )));
   if (missing.length > 0) {
     throw new Error(`[cc-nexs] test verification evidence must close deferred checks: ${missing.join(', ')}`);

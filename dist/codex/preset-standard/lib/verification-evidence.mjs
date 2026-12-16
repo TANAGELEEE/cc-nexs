@@ -43,6 +43,36 @@ export function verificationScopeHash(progress) {
   return progress.mode === 'hotfix' ? progress.hotfix?.scope_binding?.hotfix_scope_sha256 : progress.gates?.plan?.binding?.combined_sha256;
 }
 
+// The shared test environment keeps moving as other tasks deploy. A later
+// revision that still contains this candidate's integration proves the same
+// candidate, so its evidence is kept under observed_environment_revision.
+// resolve(repository, revision, integrationCommit) is the Git ancestry check.
+export function adoptContainingRevisions(attempt, items, resolve) {
+  const bound = attempt.environment_revision || {};
+  const repositories = Object.keys(attempt.integrations || {});
+  const resolved = new Map();
+  const contains = (repository, revision) => {
+    const key = `${repository}\0${revision}`;
+    if (!resolved.has(key)) resolved.set(key, resolve(repository, revision, attempt.integrations[repository].integrationCommit));
+    return resolved.get(key);
+  };
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || !Object.hasOwn(item, 'environment_revision')) continue;
+    let observed = item.environment_revision;
+    if (typeof observed === 'string' && repositories.length === 1) observed = { [repositories[0]]: observed };
+    if (!observed || typeof observed !== 'object' || jsonValuesEqual(observed, bound)) continue;
+    const adopted = {};
+    for (const repository of repositories) {
+      const revision = observed[repository] ?? bound[repository];
+      adopted[repository] = revision === bound[repository] ? revision : contains(repository, revision)?.revision;
+    }
+    if (Object.values(adopted).some((revision) => !revision)) continue;
+    delete item.environment_revision;
+    item.observed_environment_revision = adopted;
+  }
+  return items;
+}
+
 // Check a worker's envelope as well as individual rows before reducing them
 // to panel votes or shard evidence. from_attempt is separate carry provenance.
 export function assertVerificationIdentity(attempt, items, scope = attempt.scope_sha256) {
@@ -55,6 +85,9 @@ export function assertVerificationIdentity(attempt, items, scope = attempt.scope
     if (!item || typeof item !== 'object') continue;
     for (const [field, value] of Object.entries(expected)) {
       if (Object.hasOwn(item, field) && !jsonValuesEqual(item[field], value)) {
+        if (field === 'environment_revision') {
+          throw new Error(`[cc-nexs] stale verification evidence for ${item.check || item.verifier || item.shard || 'result'}: test revision ${JSON.stringify(item[field])} does not contain this candidate's integration; verify on a deployment that includes it`);
+        }
         throw new Error(`[cc-nexs] stale verification evidence for ${item.check || item.verifier || item.shard || 'result'}: ${field} does not match attempt ${attempt.id}`);
       }
     }
@@ -113,8 +146,8 @@ export function verificationCoverage({ progress, scope, requiredChecks, deferred
   if (status !== 'passed') return coverage;
   const missing = requiredChecks.filter((check) => !seen.has(check));
   if (missing.length) throw new Error(`[cc-nexs] missing test verification checks: ${missing.join(', ')}`);
-  const unclosed = deferred.filter((check) => !coverage.tested.includes(check));
-  if (unclosed.length) throw new Error(`[cc-nexs] deferred checks require fresh test evidence: ${unclosed.join(', ')}`);
+  const unclosed = deferred.filter((check) => !coverage.tested.includes(check) && !coverage.waived.includes(check));
+  if (unclosed.length) throw new Error(`[cc-nexs] deferred checks require fresh test evidence or the user's waiver: ${unclosed.join(', ')}`);
   const tvRows = planCheckRows(scope, 'TV');
   if (!coverage.tested.length || (tvRows.length && !tvRows.some(({ check }) => coverage.tested.includes(check)))) {
     throw new Error('[cc-nexs] acceptance requires a fresh environment check on the deployed revision');

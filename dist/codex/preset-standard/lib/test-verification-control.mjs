@@ -8,7 +8,8 @@ import { extractHotfixScope, resolveHotfixDocument } from './hotfix-contract.mjs
 import { appendProgressEvent, deferredChecksForAttempt, readProgressV2, recordTestVerification } from './progress-v2.mjs';
 import { preflightTestRelease, readFeatureConfig } from './test-release.mjs';
 import { acceptanceCheckIds, insertVerificationSection, mergeShardResults, renderShardedVerification } from './verification-shards.mjs';
-import { assertCheckEvidence, assertVerificationIdentity, verificationCoverage, verificationDecisions, verificationScopeHash } from './verification-evidence.mjs';
+import { adoptContainingRevisions, assertCheckEvidence, assertVerificationIdentity, verificationCoverage, verificationDecisions, verificationScopeHash } from './verification-evidence.mjs';
+import { resolveDeployedRevision } from './git-custodian.mjs';
 import { mergeVerifierResults, renderPanelVerification, resolveVerifyPanel, verificationStrategy, verifyPanelModels } from './verification-panel.mjs';
 import { findWorkspaceRoot, loadCandidateConfig } from './candidate-context.mjs';
 import { resolveFeatureModelRouting } from './model-routing.mjs';
@@ -47,11 +48,17 @@ export function recordEnvironmentVerification({ cwd = process.cwd(), featureId, 
   const { scope, requiredChecks, deferred, completed } = acceptanceMatrix(progress, progressFile);
   const config = loadCandidateConfig(context.workspaceRoot);
   const panel = verificationPanel(config, progress, progressFile, runtime);
-  assertVerificationIdentity(attempt, [
+  const submitted = [
     ...evidence, ...confirmations, ...(shards || []), ...(verifiers || []),
     ...(shards || []).flatMap(shard => shard?.evidence || []),
     ...(verifiers || []).flatMap(verifier => verifier?.checks || []),
-  ], verificationScopeHash(progress));
+  ];
+  adoptContainingRevisions(attempt, submitted, (repositoryId, revision, integrationCommit) => {
+    const repository = context.deployRepositories.find((item) => item.id === repositoryId);
+    try { return repository ? resolveDeployedRevision({ repo: repository.repo, targetBranch: repository.targetBranch, revision, integrationCommit }) : null; }
+    catch { return null; }
+  });
+  assertVerificationIdentity(attempt, submitted, verificationScopeHash(progress));
   if (panel.length && !verifiers && status !== 'manual_required') {
     throw new Error('[cc-nexs] a configured verification panel requires --verifier-json for each member');
   }
