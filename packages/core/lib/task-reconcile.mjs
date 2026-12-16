@@ -9,13 +9,14 @@ import { loadWorkspaceConfig } from './config-loader.mjs';
 import { classifyMergedWork } from './git-custodian.mjs';
 import { transitionMarkdown, transitionState } from './progress-io.mjs';
 import { recordReconciledBase } from './progress-v2.mjs';
-import { readTaskProgress } from './worktree-reclaim.mjs';
+import { readTaskProgress, reclaimTaskArtifacts } from './worktree-reclaim.mjs';
 
 // Records COMPLETE for a task whose work already reached its bases outside the
 // controller, such as a task from a retired mode or one merged by hand. Every
 // assigned code repository must prove its work is in the base (ancestry or
 // equivalent patches) and the user confirms the exact plan that was shown.
-// The docs archive and worktree cleanup stay separate steps.
+// Once COMPLETE is recorded, the task's artifacts are reclaimed under the same
+// rules as finalize-docs; the docs worktree stays for the separate archive step.
 export function reconcileTask({ cwd = process.cwd(), featureId, progressPath = null, confirm = null } = {}) {
   if (!featureId) throw new Error('feature id is required');
   const progressFile = progressPath ? resolve(cwd, progressPath) : resolveFeatureProgress({ cwd, featureId });
@@ -28,7 +29,8 @@ export function reconcileTask({ cwd = process.cwd(), featureId, progressPath = n
   const result = { kind: 'task-reconcile', feature: progress.feature, state: progress.state, legacy, progressFile };
   if (progress.state === 'COMPLETE') return { ...result, status: 'complete', repositories: [] };
 
-  const workspace = loadWorkspaceConfig({ projectRoot: findWorkspaceRoot(cwd, progressFile) });
+  const workspaceRoot = findWorkspaceRoot(cwd, progressFile);
+  const workspace = loadWorkspaceConfig({ projectRoot: workspaceRoot });
   const docs = new Set(workspace.repositories.filter((item) => item.docs === true || item.id === workspace.docs_repository).map((item) => item.id));
   const repositories = [];
   for (const [id, assignment] of Object.entries(progress.repositories || {})) {
@@ -59,7 +61,13 @@ export function reconcileTask({ cwd = process.cwd(), featureId, progressPath = n
     recordReconciledBase(progressFile, { repositories });
     transitionState(markdown, { from: progress.state, to: 'COMPLETE', reason });
   }
-  return { ...result, status: 'reconciled', from: progress.state, state: 'COMPLETE', repositories };
+  const docsWorktrees = Object.entries(progress.repositories || {})
+    .filter(([id, assignment]) => docs.has(id) && assignment?.worktree)
+    .map(([, assignment]) => resolve(workspaceRoot, assignment.worktree));
+  let reclaimed;
+  try { reclaimed = reclaimTaskArtifacts({ cwd: workspaceRoot, featureId: progress.feature.id, exclude: docsWorktrees }); }
+  catch (error) { reclaimed = { removed: [], failed: [{ display: 'task artifacts', error: error.message }], kept: [] }; }
+  return { ...result, status: 'reconciled', from: progress.state, state: 'COMPLETE', repositories, reclaimed };
 }
 
 // A candidate ref is the work by definition. A plain branch counts only when it

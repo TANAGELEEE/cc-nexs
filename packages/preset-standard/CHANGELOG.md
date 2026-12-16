@@ -4,6 +4,8 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-16
+
 ### Added
 
 - `request-release-changes --type scope --authorization-evidence <decision>` can return a Lean task from manual acceptance to planning when the user decides the approved checks or ACs must change. The deployment and approvals are retired and Gateway A runs again. Missing input alone still resumes the same attempt.
@@ -13,6 +15,7 @@ All notable changes to cc-nexs will be documented here.
 - Task lookup ignores the copies of a ledger inside other tasks' docs worktrees, which previously made `status`, `next` and other commands fail with multiple matches. A newer completed ledger in the docs source wins over an uncleaned worktree copy.
 - Worktree registration and local test candidate checks now expand Windows 8.3 short paths, such as a `RUNNER~1` temp directory, before comparing them with the long paths Git prints.
 - `finalize-docs` now reclaims everything the worktree inventory lists as reclaimable for the completed task. Previously it skipped that task's directories directly under `.cc-nexs/` (such as `.cc-nexs/355-demo`) and its rebuildable caches under `.cc-nexs/drafts/`, and left them off the kept list. Anything that still names the task is now reported with its reason.
+- `reconcile --confirm` now reclaims the task's artifacts right after recording `COMPLETE`, under the same rules as `finalize-docs`. A task merged or archived outside the controller no longer needs a separate `reclaim-worktrees` round, and the docs worktree stays for the archive step.
 
 ## [0.21.1] - 2026-12-12
 

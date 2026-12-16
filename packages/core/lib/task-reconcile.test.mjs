@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -108,11 +108,47 @@ test('a current-mode task merged outside the controller is completed through the
   const plan = reconcileTask({ cwd: ws.root, featureId: 'BUG-1', progressPath: file });
   assert.equal(plan.legacy, false);
   assert.equal(plan.repositories[0].relation, 'ancestor');
-  reconcileTask({ cwd: ws.root, featureId: 'BUG-1', progressPath: file, confirm: plan.token });
+  const nexs = join(ws.root, '.cc-nexs');
+  const leftovers = [join(nexs, 'runtime', 'tasks', 'BUG-1'), join(nexs, 'BUG-1-isolated'), join(nexs, 'runtime', 'BUG-1-copy')];
+  const otherTask = join(nexs, 'runtime', 'tasks', 'BUG-2');
+  for (const dir of [...leftovers, otherTask]) { mkdirSync(join(dir, 'scratch'), { recursive: true }); writeFileSync(join(dir, 'scratch', 'copy.bin'), 'x'); }
+  const done = reconcileTask({ cwd: ws.root, featureId: 'BUG-1', progressPath: file, confirm: plan.token });
+  assert.deepEqual(done.reclaimed.failed, []);
+  assert.deepEqual(done.reclaimed.removed.map((entry) => entry.kind).sort(), ['task-files', 'unmanaged', 'unmanaged-runtime']);
+  for (const dir of leftovers) assert.equal(existsSync(dir), false, `${dir} is reclaimed once the task is complete`);
+  assert.ok(existsSync(otherTask), 'another task\'s files stay');
   const progress = readProgressV2(file);
   assert.equal(progress.state, 'COMPLETE');
   assert.equal(progress.events.at(-1).type, 'state.transition');
   assert.equal(progress.delivery.base.status, 'succeeded');
   assert.deepEqual(progress.delivery.base.attempts.at(-1).integrations.code, { source_commit: work.commits[0], target_branch: 'master', merge_relation: 'ancestor' });
   assert.equal(progress.delivery.base.attempts.at(-1).reconciled, true);
+});
+
+test('reconcile reclaims merged code worktrees but leaves the docs worktree for the archive step', () => {
+  const ws = workspace();
+  const docs = join(ws.root, 'docs');
+  git(ws.root, ['clone', '-q', join(ws.root, 'origin.git'), docs]);
+  writeFileSync(join(ws.root, '.cc-nexs', 'workspace.json'), `${JSON.stringify({ version: 1, repositories: [
+    { id: 'code', path: 'code', base_branch: 'master' }, { id: 'docs', path: 'docs', base_branch: 'master', docs: true },
+  ] })}\n`);
+  const work = ws.branch('hotfix/BUG-3', ['fix3.txt']);
+  git(ws.code, ['push', '-q', 'origin', `${work.commits[0]}:master`]);
+  git(ws.code, ['fetch', '-q', 'origin']);
+  const codeWorktree = join(ws.root, '.worktrees', 'BUG-3', 'code');
+  git(ws.code, ['worktree', 'add', '-q', codeWorktree, 'hotfix/BUG-3']);
+  git(ws.code, ['push', '-q', 'origin', 'hotfix/BUG-3']);
+  git(docs, ['fetch', '-q', 'origin']);
+  const docsWorktree = join(ws.root, '.worktrees', 'BUG-3', 'docs');
+  git(docs, ['worktree', 'add', '-q', '-b', 'hotfix/BUG-3-docs', docsWorktree, 'origin/master']);
+  const file = ws.task('BUG-3', { branch: 'hotfix/BUG-3', base_branch: 'master', base_commit: work.base, worktree: '.worktrees/BUG-3/code', candidate: null }, { mode: 'hotfix', state: 'HOTFIX_BASE_MERGE_BLOCKED' });
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  raw.repositories.docs = { branch: 'hotfix/BUG-3-docs', worktree: '.worktrees/BUG-3/docs', base_branch: 'master', base_commit: work.base, candidate: null };
+  writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`);
+  const plan = reconcileTask({ cwd: ws.root, featureId: 'BUG-3', progressPath: file });
+  assert.equal(plan.status, 'ready', JSON.stringify(plan.repositories));
+  const done = reconcileTask({ cwd: ws.root, featureId: 'BUG-3', progressPath: file, confirm: plan.token });
+  assert.deepEqual(done.reclaimed.failed, []);
+  assert.equal(existsSync(codeWorktree), false, 'the merged code worktree is reclaimed');
+  assert.ok(existsSync(docsWorktree), 'the docs worktree stays for the archive step');
 });

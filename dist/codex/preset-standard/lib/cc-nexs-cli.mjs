@@ -753,8 +753,13 @@ function printResult(result) {
       console.log(`  ${item.repository}: ${item.status} in origin/${item.baseBranch || '?'} (${detail})`);
     }
     if (result.reason) console.log(`Reason: ${result.reason}`);
-    if (result.status === 'ready') console.log(`Record COMPLETE after review: cc-nexs reconcile ${result.feature.id} --confirm ${result.token}`);
-    if (result.status === 'reconciled') console.log('Next: archive docs if needed, then reclaim-worktrees');
+    if (result.status === 'ready') console.log(`Record COMPLETE and reclaim the task's merged worktrees and files after review: cc-nexs reconcile ${result.feature.id} --confirm ${result.token}`);
+    if (result.reclaimed) {
+      console.log(`Reclaimed: ${result.reclaimed.removed.map((entry) => entry.display).join(', ') || 'nothing left to remove'}`);
+      for (const entry of result.reclaimed.failed) console.log(`Not reclaimed: ${entry.display}: ${entry.error}`);
+      for (const entry of result.reclaimed.kept) console.log(`Kept: ${entry.display} (${entry.reason})`);
+    }
+    if (result.status === 'reconciled') console.log('Next: archive docs if needed');
     return;
   }
   if (result.kind === 'plan-amendment') {
