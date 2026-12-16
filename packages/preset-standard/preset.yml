@@ -209,7 +209,7 @@ modes:
       - lean-verifier
     state_machine: lean
     thresholds_override:
-      review_revision: 1
+      review_revision: 3
       fix_per_bug: 2
 
   hotfix:

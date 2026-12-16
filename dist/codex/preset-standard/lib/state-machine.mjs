@@ -280,7 +280,10 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       return { next: 'CONSOLIDATED_REVIEW', role: reviewer, action: 'review_candidate' };
     }
   }
+  // A blocked closure goes back to repair like a blocked consolidated Review;
+  // only repeated closures stop for a human.
   if (state === 'REVIEW_CLOSURE_BLOCKED') {
+    if (developer && closureAttempts < thresholds.review_revision) return { next: 'REVIEW_FIXING', role: developer, action: 'fix_review' };
     return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'review', stop: true };
   }
   if (state === 'TEST_VERIFY_FAILED') {

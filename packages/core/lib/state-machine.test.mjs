@@ -140,7 +140,9 @@ test('lean mode: review findings are fixed once and closed against the delta', (
   assert.deepEqual(nextStep({ state: 'LOCAL_REVERIFYING', enabledRoles: leanRoles, mode: 'lean', workflow: { local_verification: { context: 'review' } } }), {
     next: 'REVIEW_CLOSURE', role: 'lean-reviewer', action: 'review_delta',
   });
-  const stopped = nextStep({ state: 'REVIEW_CLOSURE_BLOCKED', enabledRoles: leanRoles, mode: 'lean' });
+  const closure = (closure_attempts) => nextStep({ state: 'REVIEW_CLOSURE_BLOCKED', enabledRoles: leanRoles, mode: 'lean', thresholds: { review_revision: 3, fix_per_bug: 2 }, workflow: { review: { closure_attempts } } });
+  assert.deepEqual(closure(2), { next: 'REVIEW_FIXING', role: 'lean-developer', action: 'fix_review' }, 'a blocked closure repairs again without a human');
+  const stopped = closure(3);
   assert.equal(stopped.next, 'HUMAN_INTERVENTION');
   assert.equal(stopped.stop, true);
 });

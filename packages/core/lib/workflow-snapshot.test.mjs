@@ -52,7 +52,7 @@ test('snapshot mirrors the run.md workflow rules from authoritative progress', (
       assert.equal(input.mode, 'lean');
       assert.equal(input.state, 'LOCAL_VERIFYING');
       assert.deepEqual(input.counters, { fix_per_bug: { 'BUG-1': 1 } });
-      assert.deepEqual(input.thresholds, { review_revision: 1, fix_per_bug: 2 });
+      assert.deepEqual(input.thresholds, { review_revision: 3, fix_per_bug: 2 });
       assert.ok(input.enabledRoles.includes('lean-developer'));
       assert.equal(input.workflow.plan_approved, true);
       assert.equal(input.workflow.delivery_lane, 'fast_track');
