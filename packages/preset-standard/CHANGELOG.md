@@ -4,6 +4,12 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.4] - 2026-12-16
+
+### Changed
+
+- Every TV step must be possible with the Verifier's black-box tools: allowed hosts, a browser or API client, test accounts and admin pages the guide authorizes. A check that needs cluster or instance control, deployment configuration, database writes, shared switches or fault injection is `unavailable` for TV and moves to local verification. The plan reviewer treats a TV step beyond those tools as an unverifiable check, and the plan templates state the limit.
+
 ## [0.21.3] - 2026-12-16
 
 ### Changed
