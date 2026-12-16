@@ -89,6 +89,21 @@ test('status reports nextStep for the current state', () => {
   } finally { rmSync(current.root, { recursive: true, force: true }); }
 });
 
+test('manual verification hint lists every recorded human blocker at once', () => {
+  const blocker = (check, input) => ({ type: 'human_input_required', check, reason: 'r', attempted: 'a', required_input: input, resume_action: `rerun ${check}` });
+  const current = fixture((progress) => {
+    progress.state = 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY';
+    progress.delivery.test.attempts = [{ id: 'a', verification: { result: 'manual_required', evidence: [blocker('TV-001', 'grant role'), blocker('TV-002', 'add credits')] } }];
+  });
+  try {
+    withPluginRoot(current.root, () => {
+      const { hint } = featureStatus({ cwd: current.root, featureId: '51' });
+      assert.match(hint, /TV-001: grant role — rerun TV-001/);
+      assert.match(hint, /TV-002: add credits — rerun TV-002/);
+    });
+  } finally { rmSync(current.root, { recursive: true, force: true }); }
+});
+
 test('advance persists one guarded transition and rejects stale or empty moves', () => {
   const current = fixture((progress) => { progress.state = 'PLANNING'; });
   try {

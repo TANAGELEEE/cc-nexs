@@ -170,8 +170,8 @@ function actionHint(progress, { action, round, circuitBreaker, issue, policy }) 
     case 'release_base': return `release-base ${id}`;
     case 'await_human': {
       const blockers = progress.delivery?.test?.attempts?.at(-1)?.verification?.evidence;
-      const blocker = blockers?.find(item => item?.type === 'human_input_required');
-      if (blocker && progress.state.endsWith('DEPLOYED_NEEDS_MANUAL_VERIFY')) return `${blocker.required_input} — ${blocker.resume_action}`;
+      const needed = blockers?.filter(item => item?.type === 'human_input_required') || [];
+      if (needed.length && progress.state.endsWith('DEPLOYED_NEEDS_MANUAL_VERIFY')) return needed.map(item => `${item.check}: ${item.required_input} — ${item.resume_action}`).join('; ');
       return 'Resolve the recorded blocker before resuming this task.';
     }
     case 'continue': case 'continue_to_test': case 'complete': return `next ${id}`;
