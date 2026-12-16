@@ -30,11 +30,11 @@ Record material risks, release order and rollback. Set one delivery target per c
 
 ## Test Environment Acceptance Matrix
 
-Exercise the actual consumer through its final result. Identify account capabilities, fixtures, preparation and cleanup.
+Include only checks observable after deployment that test can exercise today. Identify account capabilities, fixtures, preparation and cleanup. Set Test status to `available` with its source or `needs-user` with the exact input; move an `unavailable` check to local verification.
 
-| Check | AC | User journey and client | Pass criteria |
-|---|---|---|---|
-| TV-001 | AC-001 |  |  |
+| Check | AC | User journey and client | Preconditions | Test status | Pass criteria |
+|---|---|---|---|---|---|
+| TV-001 | AC-001 |  |  |  |  |
 
 <!-- APPROVAL-SCOPE END -->
 

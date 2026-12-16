@@ -25,6 +25,6 @@ The Orchestrator records the completed draft with `advance <id> --from INIT --to
 - For high/critical or requested review, move from PLANNING to PLAN_REVIEWING, dispatch an isolated `lean-plan-reviewer` with the documents and repository access, and record its `计划审核结论:` with `--passed` or `--blocked --finding "P0/P1: ..."`. An edited plan already at Gateway A can record its new review there.
 - Follow the returned state. Only `PLAN_REVIEW_BLOCKED` sends the findings to the Planner for a revision. Record the revised plan and review again. At `PLAN_PENDING_HUMAN`, surface unresolved findings for Gateway A.
 
-Show scope, risk, delivery, evidence, open decisions and the `/cc-nexs:render-plan <id>` link. With feature `auto_plan: true`, use `cc-nexs approve-plan <id> --auto` and continue `/cc-nexs:run <id>` on success. Otherwise present any refusal reasons and wait for Gateway A authorization of the current plan.
+Show scope, risk, delivery, evidence, ACs with local-only evidence, every `needs-user` TV precondition, open decisions and the `/cc-nexs:render-plan <id>` link. With feature `auto_plan: true`, use `cc-nexs approve-plan <id> --auto` and continue `/cc-nexs:run <id>` on success. Otherwise present any refusal reasons and wait for Gateway A authorization of the current plan.
 
 Follow `rules/model-discovery.md` for role assignments. Continue on the advisory preview and record real outcomes with `dispatch-result`.

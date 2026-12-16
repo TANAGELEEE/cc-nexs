@@ -4,7 +4,7 @@ Use with `commands/run.md` in Lean only. `next` owns routing. A lane does not de
 
 ## Plan
 
-For `draft_plan`, `revise_plan`, `revise_plan_for_gateway_b`, `correct_plan`, `record_plan_review` and `review_plan` follow `/cc-nexs:plan <id>`. The Planner owns requirements and plan scope. High/critical plans go to an independent `lean-plan-reviewer`. Use `record-plan-review` for every disposition, including a supported skip. Allow the existing single revision. At `PLAN_PENDING_HUMAN` show scope, acceptance, affected repositories, risks, test operations and data, unresolved findings and rendered plan. Require Gateway A unless the controller accepts the explicitly requested `--auto-plan` route.
+For `draft_plan`, `revise_plan`, `revise_plan_for_gateway_b`, `correct_plan`, `record_plan_review` and `review_plan` follow `/cc-nexs:plan <id>`. The Planner owns requirements and plan scope. High/critical plans go to an independent `lean-plan-reviewer`. Use `record-plan-review` for every disposition, including a supported skip. Allow the existing single revision. At `PLAN_PENDING_HUMAN` show scope, acceptance, local-only ACs, `needs-user` TV preconditions, affected repositories, risks, test operations and data, unresolved findings and rendered plan. Require Gateway A unless the controller accepts the explicitly requested `--auto-plan` route.
 
 ## Implementation and repairs
 
