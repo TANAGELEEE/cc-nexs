@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { loadWorkspaceConfig } from './config-loader.mjs';
 import { classifyMergedWork, cleanupMergedWorktree, isWorktreeRegistered, removeIntegrationWorktree } from './git-custodian.mjs';
@@ -314,9 +314,10 @@ export function reclaimTaskArtifacts({ cwd = process.cwd(), featureId, exclude =
     || (entry.kind === 'test-conflict' && under(inventory.conflictRoot, entry.path))
     || (entry.kind.startsWith('verify-') && under(inventory.verifyRoot, entry.path))
     || (['task-files', 'task-scratch'].includes(entry.kind) && under(inventory.taskFilesRoot, entry.path))
-    || (entry.kind === 'unmanaged-runtime' && (basename(entry.path) === id || basename(entry.path).startsWith(`${id}-`)))
+    || (['unmanaged', 'unmanaged-runtime', 'draft-cache'].includes(entry.kind) && String(entry.task) === id)
   ));
-  const kept = inventory.entries.filter((entry) => entry.action === 'keep' && entry.path && relative(inventory.root, entry.path).split(/[\\/]/).some((part) => part === id || part.startsWith(`${id}-`)));
+  // Whatever still names this task is reported, including a listed reclaim this path does not own.
+  const kept = inventory.entries.filter((entry) => entry.path && !owned.includes(entry) && !excluded.has(resolve(entry.path)) && relative(inventory.root, entry.path).split(/[\\/]/).some((part) => part === id || part.startsWith(`${id}-`)));
   return { kind: 'task-reclaim', feature: id, ...applyReclaim(inventory, owned), kept: kept.map(({ display, reason }) => ({ display, reason })) };
 }
 

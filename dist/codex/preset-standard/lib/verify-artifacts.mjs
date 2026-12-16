@@ -228,11 +228,11 @@ export function classifyUnmanaged({ root, tasks }) {
       const task = taskByPrefix(tasks, entry.name);
       const idle = idleDays(path);
       const kind = runtime ? 'unmanaged-runtime' : 'unmanaged';
-      const keep = (reason) => entries.push({ kind, path, action: 'keep', reason });
+      const keep = (reason) => entries.push({ kind, path, task: task?.id ?? null, action: 'keep', reason });
       if (task?.active && idle < UNMANAGED_IDLE_DAYS) keep(`active task ${task.id} (${task.state}); not managed by cc-nexs, task files belong in runtime/tasks/${task.id}`);
       else if (dirtySourceIn(path)) keep('uncommitted source inside; inspect manually');
-      else if (task && !task.active) entries.push({ kind, path, action: 'reclaim', reason: `task ${task.id} complete; not managed by cc-nexs` });
-      else if (runtime && idle >= UNMANAGED_IDLE_DAYS) entries.push({ kind, path, action: 'reclaim', reason: `not managed by cc-nexs; runtime files idle ${idle} days` });
+      else if (task && !task.active) entries.push({ kind, path, task: task.id, action: 'reclaim', reason: `task ${task.id} complete; not managed by cc-nexs` });
+      else if (runtime && idle >= UNMANAGED_IDLE_DAYS) entries.push({ kind, path, task: task?.id ?? null, action: 'reclaim', reason: `not managed by cc-nexs; runtime files idle ${idle} days` });
       else keep(`not managed by cc-nexs, idle ${idle} days; inspect manually`);
     }
   };
@@ -281,7 +281,7 @@ export function classifyLegacyDrafts({ root, tasks }) {
     if (!task) { entries.push({ kind: 'legacy-drafts', path, action: 'keep', reason: 'not managed by cc-nexs and no matching task; inspect manually' }); continue; }
     if (task.active) { entries.push({ kind: 'legacy-drafts', path, action: 'keep', reason: `active task ${task.id} (${task.state})` }); continue; }
     for (const cache of findCaches(path)) {
-      entries.push({ kind: 'draft-cache', path: cache, action: 'reclaim', reason: `task ${task.id} complete; rebuildable cache` });
+      entries.push({ kind: 'draft-cache', path: cache, task: task.id, action: 'reclaim', reason: `task ${task.id} complete; rebuildable cache` });
     }
     entries.push({ kind: 'legacy-drafts', path, action: 'keep', reason: `task ${task.id} complete; other content is not managed by cc-nexs, inspect manually` });
   }

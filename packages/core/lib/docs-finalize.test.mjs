@@ -73,12 +73,25 @@ test('finalize-docs archives the five Lean files with intact release evidence an
   const taskFiles = join(task.root, '.cc-nexs', 'runtime', 'tasks', '07');
   const otherTaskFiles = join(task.root, '.cc-nexs', 'runtime', 'tasks', '08');
   for (const dir of [taskFiles, otherTaskFiles]) { mkdirSync(join(dir, 'scratch'), { recursive: true }); writeFileSync(join(dir, 'receipt.json'), '{}\n'); }
+  const nexs = join(task.root, '.cc-nexs');
+  const strays = [join(nexs, '07-demo'), join(nexs, 'runtime', '07-isolated')];
+  const otherStray = join(nexs, '08-demo');
+  for (const dir of [...strays, otherStray]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'copy.bin'), 'x'); }
+  const draft = join(nexs, 'drafts', '07');
+  mkdirSync(join(draft, 'web', 'node_modules', 'pkg'), { recursive: true });
+  writeFileSync(join(draft, 'web', 'page.tsx'), 'export {}\n');
   const result = finalizeDocs({ cwd: task.root, featureId: '07', progressPath: task.progressFile });
   assert.equal(result.status, 'merged');
   assert.equal(result.created, true);
+  assert.deepEqual(result.reclaimed.failed, []);
   assert.equal(existsSync(taskFiles), false, 'the completed task\'s own files are reclaimed');
   assert.equal(existsSync(otherTaskFiles), true, 'another task\'s files stay');
-  assert.deepEqual(result.reclaimed.removed.map((entry) => entry.kind), ['task-files']);
+  for (const dir of strays) assert.equal(existsSync(dir), false, `${dir} is reclaimed like the inventory says`);
+  assert.equal(existsSync(otherStray), true, 'another task\'s directory stays');
+  assert.equal(existsSync(join(draft, 'web', 'node_modules')), false, 'the task\'s draft cache is reclaimed');
+  assert.ok(existsSync(join(draft, 'web', 'page.tsx')));
+  assert.deepEqual(result.reclaimed.removed.map((entry) => entry.kind).sort(), ['draft-cache', 'task-files', 'unmanaged', 'unmanaged-runtime']);
+  assert.deepEqual(result.reclaimed.kept.map((entry) => entry.display.replaceAll('\\', '/')), ['.cc-nexs/drafts/07']);
   const archived = JSON.parse(git(task.repo, ['show', 'origin/main:doc/07.demo/progress.json']));
   assert.equal(archived.gates.release.approved, true);
   assert.equal(archived.gates.release.binding.candidate_fingerprint, 'f'.repeat(64));

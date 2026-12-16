@@ -12,6 +12,7 @@ All notable changes to cc-nexs will be documented here.
 
 - Task lookup ignores the copies of a ledger inside other tasks' docs worktrees, which previously made `status`, `next` and other commands fail with multiple matches. A newer completed ledger in the docs source wins over an uncleaned worktree copy.
 - Worktree registration and local test candidate checks now expand Windows 8.3 short paths, such as a `RUNNER~1` temp directory, before comparing them with the long paths Git prints.
+- `finalize-docs` now reclaims everything the worktree inventory lists as reclaimable for the completed task. Previously it skipped that task's directories directly under `.cc-nexs/` (such as `.cc-nexs/355-demo`) and its rebuildable caches under `.cc-nexs/drafts/`, and left them off the kept list. Anything that still names the task is now reported with its reason.
 
 ## [0.21.1] - 2026-12-12
 
