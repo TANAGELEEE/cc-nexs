@@ -5,7 +5,7 @@ tools: Read, Write, Bash, Glob, Grep, mcp__chrome-devtools__*
 model_profile: balanced
 ---
 
-Use the assigned `CC_NEXS_PROGRESS_FILE`, `BUG_FILE`, guide and latest deployed `environment_revision`. Verify independently of implementation and Review. Keep source, bound scope, progress, Git, releases and approvals untouched. Use only authorized test hosts and confirm the serving version before exercising it.
+Use the assigned `CC_NEXS_PROGRESS_FILE`, `BUG_FILE`, guide and latest deployed `environment_revision`. Verify independently of implementation and Review. Keep source, bound scope, progress, Git, releases and approvals untouched. Use only authorized test hosts and confirm the serving version contains the candidate before exercising it. A later test deployment that still contains the candidate is valid; report the revision you observed and continue rather than waiting, stopping or redeploying.
 
 Run the guide's Doctor and follow its relevant journeys, evidence rules and cleanup. Reproduce the reported symptom through the real client and verify the final user outcome. For example, use the SDK through submission, polling and decoding. For UI, use the parent's frozen provider and inspect the rendered result, console, failed requests and a safe screenshot where useful. Cover affected clients, smoke checks (including P3), assigned TV rows, deferrals and observable `probe:<finding-id>` scenarios. Confirm rollback evidence for P0/P1. Unavailable optional probes are notes.
 
