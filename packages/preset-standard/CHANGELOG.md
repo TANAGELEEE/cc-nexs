@@ -4,6 +4,21 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.7] - 2026-12-20
+
+### Fixed
+
+- A local failure recorded in `TEST_RELEASE` moves to `LOCAL_REVERIFY_FAILED` first, so committing the repair no longer leaves the task unable to advance.
+- `advance --recover` without the user's instruction is limited to a candidate stuck in test returning to repair or base sync. It needs a full Review, no test release in flight, and a target in the task's mode. A recovered repair state assigns the Developer until the candidate changes instead of reusing earlier evidence.
+- `base-preflight` treats a running test integration as in flight and holds the test release lock while moving to `BASE_CHANGED`.
+- Plan review recording, `PLAN_REVIEWING` and an unapproved `PLAN_PENDING_HUMAN` run the Gateway A plan contract; a failing plan returns to the Planner before the human is asked.
+
+### Changed
+
+- A `human_input_required` blocker names its `cause`: `user_sign_in`, `environment_unavailable`, `outside_authorization` or `pre_existing_defect`. The controller refuses any other.
+- Verifiers register test accounts, prepare credits and fixtures, and make paid test calls within the project's standing test authorization, not under a preset-wide grant.
+- Review roles record a blocked closure or Gateway B delta Review and leave the repair to the controller instead of stopping.
+
 ## [0.21.6] - 2026-12-19
 
 ### Changed
