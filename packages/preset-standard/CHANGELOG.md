@@ -4,6 +4,22 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.8] - 2026-12-20
+
+### Fixed
+
+- A test release that is `running`, `deploying` or `awaiting_receipt` is polled instead of restarted, and local verification waits until it settles, so a local result can no longer replace the evidence the deployment is bound to.
+- `advance --recover` holds the test release lock and rechecks the task revision and state before it moves, and its mode check covers the `PARSE_HOTFIX_*` states.
+- A recovered repair state refuses `advance` as well as `next` until the candidate changes.
+- `LOCAL_REVERIFY_FAILED` keeps the same repair target before and after the repair is committed.
+- A plan changed after its review returns from `PLAN_PENDING_HUMAN` to `PLANNING` for review instead of being sent for approval.
+- Every input a `manual_required` round asks for must be a typed blocker with a cause. `user_sign_in` and `environment_unavailable` refuse requests for test accounts, credits or fixtures.
+- A test exception for checks that only `outside_authorization` blocked is recorded as `test_authorization_gap`.
+
+### Changed
+
+- The workflow, Codex and Pi guides describe repair loops and blocker causes instead of the removed circuit breakers.
+
 ## [0.21.7] - 2026-12-20
 
 ### Fixed
