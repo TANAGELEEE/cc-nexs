@@ -4,6 +4,15 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.5] - 2026-12-19
+
+### Changed
+
+- A blocked Gateway B delta Review returns to repair like a blocked closure. The `gateway_b_review` circuit breaker stops only after `review_revision` blocked deltas.
+- In `TEST_RELEASE`, before a deployment is in flight, a recorded local failure routes to `TEST_FIXING` and `base-preflight` moves a drifted candidate to `BASE_CHANGED`. Neither needs `advance --recover` any more.
+- The Gateway A checks for test delivery topology, requirement traceability and strict task paths run while planning, so a plan that approval would reject returns to `correct_plan` before the human is asked.
+- Behavior seen in test that the approved scope does not change, such as an existing price, quota or upstream response, is a note on the row, not a failure or a human blocker. Verifiers spend no extra paid calls or approvals explaining it.
+
 ## [0.21.4] - 2026-12-16
 
 ### Changed
