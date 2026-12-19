@@ -125,7 +125,7 @@ const PI_EGO_LITE_VERIFIER_ADDENDUM = `## Pi Ego Lite Browser Contract
 - Read the selected \`ego-browser\` skill before the first browser operation, then invoke \`ego-browser\` only through Bash as documented by that skill.
 - Create or reuse one isolated ego task Space for the feature, release attempt, and environment revision. Reuse its signed-in browser state and close it with \`completeTaskSpace(..., { keep: false })\` only after verification is complete.
 - Navigate only to the configured \`allowed_hosts\`, verify the resulting URL after every navigation, and do not bypass browser policy with direct HTTP, CDP, or injected browser automation.
-- Never request or expose plaintext credentials. Browser capability is checked only after test merge/CI delivery has deployed the candidate. If ego lite is then unavailable before the first browser action, return a provider-unavailable result so the parent can select the dedicated headless computer-use verifier. If neither provider is usable, return \`manual_required\` for recoverable human verification; never roll back delivery or switch providers inside this child.
+- Never request or expose plaintext credentials. Browser capability is checked only after test merge/CI delivery has deployed the candidate. If ego lite is then unavailable before the first browser action, return a provider-unavailable result so the parent can select the dedicated headless computer-use verifier. If neither provider is usable, return \`manual_required\` with cause \`environment_unavailable\` for recoverable human verification; never roll back delivery or switch providers inside this child.
 `;
 
 const PI_COMPUTER_USE_VERIFIER_ADDENDUM = `## Pi Headless Computer Use Browser Contract
@@ -134,7 +134,7 @@ const PI_COMPUTER_USE_VERIFIER_ADDENDUM = `## Pi Headless Computer Use Browser C
 - Keep one provider for the complete release attempt. Never invoke ego lite from this child and never use raw pointer/keyboard delivery, foreground focus fallback, cursor takeover, or another foreground interaction path.
 - Follow the immutable-state loop: find the exact browser root, observe it, query the saved state, act against the same \`stateId\`, and consume the successor state. Prefer semantic targets; do not guess coordinates when headless policy makes an action unavailable.
 - Navigate only to configured \`allowed_hosts\`, verify the resulting URL and test-environment identity after navigation, and never target production.
-- Reuse an existing authenticated browser session and never request or expose plaintext credentials. Missing tools, an interactive desktop session, browser/login state, MFA/CAPTCHA handling, or a headless-safe semantic action makes post-deployment verification \`manual_required\`. Preserve the deployed candidate and evidence so verification can resume; these limitations never block test merge/CI delivery.
+- Reuse an existing authenticated browser session and never request or expose plaintext credentials. Missing tools, a required interactive desktop session or a missing headless-safe semantic action makes post-deployment verification \`manual_required\` with cause \`environment_unavailable\`; a login, MFA or CAPTCHA only the user can complete uses cause \`user_sign_in\`. Preserve the deployed candidate and evidence so verification can resume; these limitations never block test merge/CI delivery.
 `;
 const EXPLICIT_AGENT_TRIGGER_PREFIX = 'Only dispatch after the user explicitly invokes a cc-nexs command or skill; never auto-trigger for ordinary natural-language requests.';
 

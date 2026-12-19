@@ -206,7 +206,7 @@ async function exerciseHotfixDelivery() {
   const panel = call('verify-panel');
   assert(panel.strategy === 'complementary' && panel.checks.join(',') === 'TV-001,TV-002', 'panel must use the bound BUG matrix');
   const record = (...args) => call('record-test-verification', '--attempt', attempt.id, '--advance', ...args);
-  const blocker = { type: 'human_input_required', check: 'TV-002', reason: 'fixture session expired',
+  const blocker = { type: 'human_input_required', cause: 'user_sign_in', check: 'TV-002', reason: 'fixture session expired',
     attempted: 'read the fixture session', required_input: 'restore test login', resume_action: 'read the terminal result' };
   const paused = record('--manual-required', '--evidence-json', JSON.stringify(blocker));
   assert(paused.route.input.state === 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY' && paused.route.hint.includes('restore test login'),

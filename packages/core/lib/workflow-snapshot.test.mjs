@@ -90,7 +90,7 @@ test('status reports nextStep for the current state', () => {
 });
 
 test('manual verification hint lists every recorded human blocker at once', () => {
-  const blocker = (check, input) => ({ type: 'human_input_required', check, reason: 'r', attempted: 'a', required_input: input, resume_action: `rerun ${check}` });
+  const blocker = (check, input) => ({ type: 'human_input_required', cause: 'user_sign_in', check, reason: 'r', attempted: 'a', required_input: input, resume_action: `rerun ${check}` });
   const current = fixture((progress) => {
     progress.state = 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY';
     progress.delivery.test.attempts = [{ id: 'a', verification: { result: 'manual_required', evidence: [blocker('TV-001', 'grant role'), blocker('TV-002', 'add credits')] } }];
@@ -142,26 +142,42 @@ test('advance refuses a jump the workflow does not take unless a human authorize
   } finally { rmSync(current.root, { recursive: true, force: true }); }
 });
 
-test('the Orchestrator returns a stuck candidate to repair on observed evidence without the user', () => {
-  const blocked = fixture((progress) => { progress.state = 'TEST_RELEASE_BLOCKED'; });
-  try {
-    withPluginRoot(blocked.root, () => {
-      runCcNexsCommand(['advance', '51', '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover', '--reason', 'the deploy job fails compiling the candidate'], { cwd: blocked.root });
-      assert.equal(readProgressV2(join(blocked.docs, 'progress.json')).state, 'TEST_FIXING');
+test('the Orchestrator returns a stuck candidate in test to repair on observed evidence, and nothing else', () => {
+  const roots = [];
+  const make = (state, { reviewed = true, status = 'idle' } = {}) => {
+    const current = fixture((progress) => {
+      progress.state = state;
+      progress.gates.plan = { approved: true, binding: { combined_sha256: 'plan' } };
+      progress.local_verification = { status: 'passed', context: 'implementation', candidate_fingerprint: 'fp', attempts: [{ fingerprint: 'fp', status: 'passed' }] };
+      progress.delivery.test.status = status;
+      if (reviewed) progress.review_baseline = { status: 'passed', round: 'consolidated', fingerprint: 'fp', plan_binding: 'plan' };
     });
-  } finally { rmSync(blocked.root, { recursive: true, force: true }); }
-  const current = fixture((progress) => { progress.state = 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'; });
+    roots.push(current.root);
+    return current;
+  };
+  const advance = (current, ...args) => withPluginRoot(current.root, () => runCcNexsCommand(['advance', '51', ...args], { cwd: current.root }));
   try {
-    withPluginRoot(current.root, () => {
-      const file = join(current.docs, 'progress.json');
-      assert.throws(() => runCcNexsCommand(['advance', '51', '--from', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', '--to', 'TEST_FIXING', '--recover'], { cwd: current.root }), /requires --reason/);
-      assert.throws(() => runCcNexsCommand(['advance', '51', '--from', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', '--to', 'TEST_VERIFIED', '--recover', '--reason', 'looks fine'], { cwd: current.root }), /requires --authorization-evidence/);
-      runCcNexsCommand(['advance', '51', '--from', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', '--to', 'TEST_FIXING', '--recover', '--reason', 'TV-002 shows the candidate drops the saved filter'], { cwd: current.root });
-      const repaired = readProgressV2(file);
-      assert.equal(repaired.state, 'TEST_FIXING');
-      assert.deepEqual(repaired.events.at(-2).data, { from: 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', to: 'TEST_FIXING', orchestrator_reason: 'TV-002 shows the candidate drops the saved filter' });
-    });
-  } finally { rmSync(current.root, { recursive: true, force: true }); }
+    const blocked = make('TEST_RELEASE_BLOCKED');
+    assert.throws(() => advance(blocked, '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover'), /requires --reason/);
+    advance(blocked, '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover', '--reason', 'the deploy job fails compiling the candidate');
+    const repaired = readProgressV2(join(blocked.docs, 'progress.json'));
+    assert.equal(repaired.state, 'TEST_FIXING');
+    assert.deepEqual(repaired.events.at(-2).data, { from: 'TEST_RELEASE_BLOCKED', to: 'TEST_FIXING', candidate: 'fp', orchestrator_reason: 'the deploy job fails compiling the candidate' });
+    const next = withPluginRoot(blocked.root, () => featureStatus({ cwd: blocked.root, featureId: '51' }).next);
+    assert.deepEqual([next.role, next.action], ['lean-developer', 'fix_test'], 'the earlier local pass does not replace the repair');
+
+    const manual = make('TEST_DEPLOYED_NEEDS_MANUAL_VERIFY');
+    assert.throws(() => advance(manual, '--from', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', '--to', 'TEST_VERIFIED', '--recover', '--reason', 'looks fine'), /requires --authorization-evidence/);
+    const pending = make('PLAN_PENDING_HUMAN');
+    assert.throws(() => advance(pending, '--from', 'PLAN_PENDING_HUMAN', '--to', 'IMPLEMENTING', '--recover', '--reason', 'start'), /requires --authorization-evidence/);
+    const implementing = make('IMPLEMENTING');
+    assert.throws(() => advance(implementing, '--from', 'IMPLEMENTING', '--to', 'TEST_FIXING', '--recover', '--reason', 'skip'), /requires --authorization-evidence/);
+    assert.throws(() => advance(blocked, '--from', 'TEST_FIXING', '--to', 'HOTFIX_FIXING', '--recover', '--authorization-evidence', 'user: go'), /not a lean state/);
+    const running = make('TEST_RELEASE', { status: 'running' });
+    assert.throws(() => advance(running, '--from', 'TEST_RELEASE', '--to', 'BASE_CHANGED', '--recover', '--reason', 'base moved'), /in flight/);
+    const unreviewed = make('TEST_RELEASE_BLOCKED', { reviewed: false });
+    assert.throws(() => advance(unreviewed, '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover', '--reason', 'deploy failed'), /no full Review/);
+  } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }
 });
 
 test('events no controller writes are reported', () => {

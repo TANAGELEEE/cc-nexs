@@ -5,11 +5,15 @@ import { assertCompleteFailureRecord, assertVerificationBlocker, verificationRes
 
 test('unfinished verification cannot masquerade as a human-input blocker', () => {
   assert.throws(() => assertVerificationBlocker('manual_required', ['not tested yet']), /unfinished automated verification must continue/);
-  const blocker = { type: 'human_input_required', check: 'authorized-tools-list', reason: 'test account lacks permission', attempted: 'existing authenticated test session returned 403', required_input: 'grant the test account the required role', resume_action: 'repeat tools/list against the same deployed revision' };
+  const blocker = { type: 'human_input_required', cause: 'user_sign_in', check: 'authorized-tools-list', reason: 'test account lacks permission', attempted: 'existing authenticated test session returned 403', required_input: 'grant the test account the required role', resume_action: 'repeat tools/list against the same deployed revision' };
   assert.doesNotThrow(() => assertVerificationBlocker('manual_required', [blocker]));
   assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, result: 'passed' }]), /only be not_run/);
   assert.throws(() => assertVerificationBlocker('manual_required', [blocker, failed('TV-002')]), /product failure/);
   for (const field of ['check', 'reason', 'attempted', 'required_input', 'resume_action']) assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, [field]: '' }]), /manual_required needs/);
+  for (const cause of [undefined, 'test_account', 'credits', 'paid_call', 'candidate_fault']) {
+    assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, cause }]), /prepare accounts, credits, fixtures and paid test calls yourself/, `${cause} cannot stop for the user`);
+  }
+  assert.doesNotThrow(() => assertVerificationBlocker('manual_required', [{ ...blocker, cause: 'environment_unavailable' }]));
   assert.doesNotThrow(() => assertVerificationBlocker('passed', ['real evidence']));
 });
 

@@ -133,6 +133,8 @@ export function assertVerificationBlocker(result, evidence, decisions = evidence
   }
 }
 
+const HUMAN_BLOCKER_CAUSES = ['user_sign_in', 'environment_unavailable', 'outside_authorization', 'pre_existing_defect'];
+
 function assertBlockerDetails(blocker) {
   if (blocker.result !== undefined && blocker.result !== 'not_run') {
     throw new Error('[cc-nexs] a human_input_required check can only be not_run');
@@ -140,6 +142,11 @@ function assertBlockerDetails(blocker) {
   if (['check', 'reason', 'attempted', 'required_input', 'resume_action']
     .some(field => typeof blocker[field] !== 'string' || !blocker[field].trim())) {
     throw new Error('[cc-nexs] manual_required needs human_input_required evidence with check, reason, attempted, required_input and resume_action; unfinished automated verification must continue');
+  }
+  // Only blockers the task cannot clear itself stop for the user. Test accounts, credits,
+  // fixtures and paid test calls are the Verifier's to prepare; a candidate fault is a failure.
+  if (!HUMAN_BLOCKER_CAUSES.includes(blocker.cause)) {
+    throw new Error(`[cc-nexs] human_input_required needs cause ${HUMAN_BLOCKER_CAUSES.join(', ')}: a sign-in only the user holds, an unavailable test environment or verification tool, an action the project's standing test authorization excludes, or a pre-existing defect; within that authorization prepare accounts, credits, fixtures and paid test calls yourself and report candidate faults as failures`);
   }
   if (blocker.cause === 'pre_existing_defect') {
     if (['baseline_commit', 'baseline_proof', 'candidate_proof', 'impact', 'alternative_attempted', 'tracking', 'review_proof']

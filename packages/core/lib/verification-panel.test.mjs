@@ -36,7 +36,7 @@ test('a check no Verifier could run becomes one concrete human-input blocker', (
   assert.equal(vague.status, 'manual_required');
   assert.throws(() => assertVerificationBlocker(vague.status, vague.evidence), /human_input_required evidence/, 'a not_run without the ask cannot stop the run');
   const asked = mergeVerifierResults([
-    verifier('v1', [pass('TV-001'), notRun('TV-002', { attempted: 'SQL insert refused: read-only user', required_input: 'a test02 DB account with insert on api_key', resume_action: 'record-test-verification after creating the key' })]),
+    verifier('v1', [pass('TV-001'), notRun('TV-002', { cause: 'user_sign_in', attempted: 'SQL insert refused: read-only user', required_input: 'a test02 DB account with insert on api_key', resume_action: 'record-test-verification after creating the key' })]),
     verifier('v2', [pass('TV-001'), notRun('TV-002')]),
   ], { requiredChecks });
   assert.doesNotThrow(() => assertVerificationBlocker(asked.status, asked.evidence));

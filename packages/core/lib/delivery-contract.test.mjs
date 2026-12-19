@@ -278,6 +278,7 @@ test('C2 · Hotfix complementary checks resume on the original attempt', t => {
   const a = f.deploy();
   const missing = {
     type: 'human_input_required',
+    cause: 'user_sign_in',
     check: 'TV-002',
     reason: 'login expired',
     attempted: 'open test page',
