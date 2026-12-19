@@ -112,9 +112,9 @@ Pure function. No I/O, no side effects. Given `(state, counters, thresholds, ena
 
 Characteristics:
 - `mode=lean` is used for new requirements; every Lean task goes plan, independent plan review (high/critical), plan gate, locally executable verification, a consolidated Review where the review policy requires it, test delivery/acceptance, release gate, base merge
-- Bounded loops: one plan revision, a Review carried to repairs or at most one delta closure, and the review_revision / fix_per_bug circuit breakers
+- Repair loops: one plan revision, a Review carried to repairs or closed against the delta; repeated review and test failures return to repair
 - Unsupported modes throw instead of falling back
-- Default stops: Gateway A, Gateway B, test release block, manual verification, and circuit breaker
+- Default stops: Gateway A, Gateway B, and outside blockers (a sign-in only the user holds, a test deployment failure the candidate did not cause, an unavailable test environment)
 
 ### `core/lib/test-release.mjs`
 

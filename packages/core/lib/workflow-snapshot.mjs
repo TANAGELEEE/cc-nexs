@@ -315,6 +315,13 @@ export function deliveryMilestones(progress, requirement = reviewRequirement(pro
 /** CLI form of the run loop's persist step: move from the captured state to effectiveNext exactly once. */
 const MAX_REASON_LENGTH = 300;
 
+// A return to repair or base sync re-runs every later check and gate, so the
+// Orchestrator may make it on observed evidence. Any other recovery needs the user.
+const SELF_RECOVERY_TARGETS = new Set([
+  'IMPLEMENTING', 'REVIEW_FIXING', 'TEST_FIXING', 'GATEWAY_B_FIXING', 'BASE_CHANGED',
+  'HOTFIX_IMPLEMENTING', 'HOTFIX_FIXING', 'HOTFIX_BASE_CHANGED',
+]);
+
 export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPath = null, from, to, reason = '', recover = false, authorizationEvidence = '' } = {}) {
   if (!from || !to) throw new Error('advance requires --from <state> and --to <state>');
   if (String(reason).length > MAX_REASON_LENGTH) {
@@ -330,10 +337,14 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
   }
   if (status.input.state === from && (recover || !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, hasBaseline: status.input.workflow.review.has_baseline, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried }))) {
     if (!recover) {
-      throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a human-authorized recovery uses --recover --authorization-evidence "<the user's instruction>"`);
+      throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a return to repair or base sync uses --recover --reason "<observed evidence>"; any other recovery adds --authorization-evidence "<the user's instruction>"`);
     }
-    if (!String(authorizationEvidence).trim()) throw new Error('[cc-nexs] --recover requires --authorization-evidence with the user\'s actual instruction');
-    appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: { from, to, authorization_evidence: String(authorizationEvidence).trim() } });
+    const evidence = String(authorizationEvidence).trim();
+    if (!evidence && !SELF_RECOVERY_TARGETS.has(to)) {
+      throw new Error(`[cc-nexs] --recover to ${to} requires --authorization-evidence with the user's actual instruction; a return to a repair or sync state needs only --reason`);
+    }
+    if (!evidence && !String(reason).trim()) throw new Error('[cc-nexs] a recovery to a repair or sync state requires --reason with the observed evidence');
+    appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: { from, to, ...(evidence ? { authorization_evidence: evidence } : { orchestrator_reason: String(reason).trim() }) } });
   }
   transitionState(markdown, { from, to, reason });
   const progress = readProgressV2(status.progressFile);

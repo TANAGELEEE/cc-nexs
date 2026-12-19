@@ -385,7 +385,7 @@ The concrete phase commands (invoked one step at a time by a role) are determine
 
 1. **Event state machine** — `progress.json` v2 is the authoritative event log with revisions; `progress.md` is only a human-readable view
 2. **Two gate types with distinct semantics** — Lean fixes Gateway A (reviewed, traceable plan) and Gateway B (tested candidate); if acceptance capability is insufficient after deployment, the task enters a recoverable `manual_required` without blocking test delivery
-3. **Bounded loops** — one plan revision, a Review that carries to repairs (one delta closure only for an unresolved finding or a sensitive change), and a per-bug repair breaker escalate to a human instead of looping; `advance` only takes transitions the workflow defines, and any other jump needs a recorded human authorization
+3. **Stops only where the user decides** — a task stops at Gateway A, Gateway B, or an outside blocker (a sign-in only the user holds, a test deployment failure or test environment outage the candidate did not cause); repeated review and test failures return to repair; `advance` only takes transitions the workflow defines, a return to repair or base sync records the observed evidence, and any other jump needs a recorded human authorization
 4. **Hard isolation of role boundaries** — hooks block out-of-scope operations via the `CC_NEXS_ROLE` environment variable
 5. **Pluggable presets** — new project stacks get a new preset without touching core
 6. **One source for multiple runtimes** — Claude Code, Codex, and Pi share the command SOP; runtimes only adapt role scheduling, model resolution, and permission interception

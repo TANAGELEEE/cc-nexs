@@ -942,7 +942,7 @@ function printUsage() {
   console.error('  cc-nexs environment <feature-id> [--progress <path>]');
   console.error('  cc-nexs next <feature-id> [--no-auto-test-release] [--progress <path>]');
   console.error('  cc-nexs status <feature-id> [--no-auto-test-release] [--progress <path>]');
-  console.error('  cc-nexs advance <feature-id> --from <state> --to <state> [--reason <text>] [--recover --authorization-evidence <text>] [--progress <path>]');
+  console.error('  cc-nexs advance <feature-id> --from <state> --to <state> [--reason <text>] [--recover [--authorization-evidence <text>]] [--progress <path>]');
   console.error('  cc-nexs record-derived-binding <feature-id> [--progress <path>]');
   console.error('  cc-nexs stats <feature-id> [--progress <path>]');
   console.error('  cc-nexs stats --all [--since <date>] [--remote]');
