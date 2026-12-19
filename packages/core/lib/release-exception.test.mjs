@@ -86,3 +86,12 @@ test('exception refuses missing authorization, product failure, incomplete deplo
     assert.throws(() => createReleaseExceptionBinding(progress, authorization), /\[cc-nexs\]/);
   }
 });
+
+test('an exception for checks the standing authorization excluded is recorded as that gap', () => {
+  const progress = fixture('lean');
+  const blocker = { type: 'human_input_required', cause: 'outside_authorization', check: 'TV-002', reason: 'needs a real payment', attempted: 'test card flow', required_input: 'approve a real payment', resume_action: 'rerun TV-002' };
+  progress.delivery.test.attempts[0].verification.evidence = [blocker];
+  assert.equal(createReleaseExceptionBinding(progress, authorization).kind, 'test_authorization_gap');
+  progress.delivery.test.attempts[0].verification.evidence = [blocker, { ...blocker, check: 'TV-003', cause: 'environment_unavailable' }];
+  assert.equal(createReleaseExceptionBinding(progress, authorization).kind, 'test_environment_unavailable');
+});

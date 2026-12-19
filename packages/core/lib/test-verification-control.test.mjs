@@ -14,6 +14,12 @@ test('unfinished verification cannot masquerade as a human-input blocker', () =>
     assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, cause }]), /prepare accounts, credits, fixtures and paid test calls yourself/, `${cause} cannot stop for the user`);
   }
   assert.doesNotThrow(() => assertVerificationBlocker('manual_required', [{ ...blocker, cause: 'environment_unavailable' }]));
+  for (const input of ['register a test account and add credits', '在運維後台給測試帳號加積分', 'seed data for the order table']) {
+    assert.throws(() => assertVerificationBlocker('manual_required', [{ ...blocker, required_input: input }]), /prepare them within the project's standing test authorization/);
+    assert.doesNotThrow(() => assertVerificationBlocker('manual_required', [{ ...blocker, cause: 'outside_authorization', required_input: input }]));
+  }
+  const untyped = { check: 'TV-003', result: 'not_run', reason: 'needs input', required_input: 'restore the external site login' };
+  assert.throws(() => assertVerificationBlocker('manual_required', [blocker, untyped]), /record each input request as human_input_required with its cause: TV-003/);
   assert.doesNotThrow(() => assertVerificationBlocker('passed', ['real evidence']));
 });
 

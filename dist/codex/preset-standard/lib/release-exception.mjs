@@ -14,8 +14,12 @@ export function createReleaseExceptionBinding(progress, options, review = {}) {
     }
   }
   const { attempt, local } = assertExceptionPrerequisites(progress, review);
+  // An exception for checks the standing test authorization excluded is recorded as
+  // that gap, not as an environment outage.
+  const blockers = attempt.verification.evidence.filter((item) => item?.type === 'human_input_required');
+  const gap = blockers.length > 0 && blockers.every((item) => item.cause === 'outside_authorization');
   return {
-    kind: 'test_environment_unavailable',
+    kind: gap ? 'test_authorization_gap' : 'test_environment_unavailable',
     authorization_evidence: options.authorizationEvidence.trim(),
     reason: options.reason.trim(),
     environment_evidence: options.environmentEvidence.trim(),
@@ -27,7 +31,7 @@ export function createReleaseExceptionBinding(progress, options, review = {}) {
 
 export function assertReleaseExceptionCurrent(progress, binding, review = {}) {
   const exception = binding?.test_exception;
-  if (exception?.kind !== 'test_environment_unavailable') {
+  if (!['test_environment_unavailable', 'test_authorization_gap'].includes(exception?.kind)) {
     throw new Error('[cc-nexs] release test exception is missing or invalid');
   }
   const rebuilt = createReleaseExceptionBinding(progress, {

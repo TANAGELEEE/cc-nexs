@@ -127,6 +127,13 @@ export function assertVerificationBlocker(result, evidence, decisions = evidence
   const blockers = evidence.filter((item) => item?.type === 'human_input_required');
   if (!blockers.length) throw new Error('[cc-nexs] manual_required needs human_input_required evidence; unfinished automated verification must continue');
   for (const blocker of blockers) assertBlockerDetails(blocker);
+  // Every input the round asks for is a typed blocker, so it is checked and shown to the user.
+  const asked = new Set(blockers.map((blocker) => blocker.check));
+  const untyped = decisions.filter((item) => item?.type !== 'human_input_required' && item?.result === 'not_run'
+    && typeof item.required_input === 'string' && item.required_input.trim() && !asked.has(item.check));
+  if (untyped.length) {
+    throw new Error(`[cc-nexs] record each input request as human_input_required with its cause: ${untyped.map((item) => item.check).join(', ')}`);
+  }
   for (const item of decisions) {
     if (item?.result === 'failed') throw new Error('[cc-nexs] a product failure requires a blocked result, even when another check needs human input');
     if (item?.type !== 'human_input_required') assertCheckEvidence(item);
@@ -134,6 +141,7 @@ export function assertVerificationBlocker(result, evidence, decisions = evidence
 }
 
 const HUMAN_BLOCKER_CAUSES = ['user_sign_in', 'environment_unavailable', 'outside_authorization', 'pre_existing_defect'];
+const SELF_PREPARED = /\b(?:register|sign[ -]?up|create (?:a |an )?(?:new )?(?:test )?account|credits?|top[ -]?up|recharge|fixtures?|seed(?:ed)? data)\b|注册|註冊|积分|積分|充值|种子|種子/i;
 
 function assertBlockerDetails(blocker) {
   if (blocker.result !== undefined && blocker.result !== 'not_run') {
@@ -147,6 +155,10 @@ function assertBlockerDetails(blocker) {
   // fixtures and paid test calls are the Verifier's to prepare; a candidate fault is a failure.
   if (!HUMAN_BLOCKER_CAUSES.includes(blocker.cause)) {
     throw new Error(`[cc-nexs] human_input_required needs cause ${HUMAN_BLOCKER_CAUSES.join(', ')}: a sign-in only the user holds, an unavailable test environment or verification tool, an action the project's standing test authorization excludes, or a pre-existing defect; within that authorization prepare accounts, credits, fixtures and paid test calls yourself and report candidate faults as failures`);
+  }
+  // Test accounts, credits and fixtures are never a sign-in or an outage to wait for.
+  if (['user_sign_in', 'environment_unavailable'].includes(blocker.cause) && SELF_PREPARED.test(blocker.required_input)) {
+    throw new Error(`[cc-nexs] ${blocker.check} asks for test accounts, credits or fixtures; prepare them within the project's standing test authorization, or use cause outside_authorization when that authorization excludes them`);
   }
   if (blocker.cause === 'pre_existing_defect') {
     if (['baseline_commit', 'baseline_proof', 'candidate_proof', 'impact', 'alternative_attempted', 'tracking', 'review_proof']
