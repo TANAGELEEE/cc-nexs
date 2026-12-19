@@ -24,6 +24,7 @@ import {
 } from './progress-v2.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { transitionState } from './progress-io.mjs';
+import { TEST_RELEASE_IN_FLIGHT } from './state-machine.mjs';
 import { resolveFeatureProgress } from './approval-command.mjs';
 import { assertReleaseExceptionCurrent } from './release-exception.mjs';
 import { reviewRequirement, reviewSatisfied } from './review-policy.mjs';
@@ -171,7 +172,7 @@ function executeBaseRelease(context) {
 }
 
 // States where a tested candidate waits for, or is about to request, Gateway B.
-// TEST_RELEASE counts only while no deployment is in flight.
+// TEST_RELEASE counts only while no integration or deployment is in flight.
 const PREFLIGHT_STATES = {
   lean: new Set(['CANDIDATE_READY', 'TEST_RELEASE', 'TEST_VERIFIED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', 'RELEASE_PENDING_HUMAN']),
   hotfix: new Set(['HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', 'HOTFIX_RELEASE_PENDING_HUMAN']),
@@ -191,15 +192,26 @@ export function preflightBaseRelease({ cwd = process.cwd(), featureId, progressP
   const drift = results.filter((item) => item.status === 'base_changed');
   const { progress } = context;
   let state = progress.state;
-  const deploying = state === 'TEST_RELEASE' && ['deploying', 'awaiting_receipt'].includes(progress.delivery?.test?.status);
-  if (drift.length && PREFLIGHT_STATES[progress.mode]?.has(state) && !deploying) {
-    const to = progress.mode === 'hotfix' ? 'HOTFIX_BASE_CHANGED' : 'BASE_CHANGED';
-    transitionState(join(dirname(context.progressFile), 'progress.md'), {
-      from: state,
-      to,
-      reason: `base preflight before Gateway B: ${drift.map((item) => `${item.repository}: ${item.reason}`).join('; ')}`,
-    });
-    state = to;
+  if (drift.length && PREFLIGHT_STATES[progress.mode]?.has(state)) {
+    // In TEST_RELEASE hold the test release lock, so a deployment cannot start
+    // between the in-flight check and the move; a held lock means one is starting.
+    let unlock = () => {};
+    if (state === 'TEST_RELEASE') {
+      try { unlock = acquireTestReleaseLock(context.progressFile); } catch { unlock = null; }
+    }
+    try {
+      const current = unlock && readProgressV2(context.progressFile);
+      const inFlight = !current || (state === 'TEST_RELEASE' && TEST_RELEASE_IN_FLIGHT.includes(current.delivery?.test?.status));
+      if (!inFlight && current.state === state) {
+        const to = progress.mode === 'hotfix' ? 'HOTFIX_BASE_CHANGED' : 'BASE_CHANGED';
+        transitionState(join(dirname(context.progressFile), 'progress.md'), {
+          from: state,
+          to,
+          reason: `base preflight before Gateway B: ${drift.map((item) => `${item.repository}: ${item.reason}`).join('; ')}`,
+        });
+        state = to;
+      }
+    } finally { unlock?.(); }
   }
   return {
     kind: 'base-preflight',

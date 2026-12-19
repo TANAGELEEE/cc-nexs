@@ -6,7 +6,7 @@ import { findWorkspaceRoot, loadCandidateConfig, resolveCandidateContext } from 
 import { planReviewPolicy } from './plan-contract.mjs';
 import { transitionMarkdown, transitionState } from './progress-io.mjs';
 import { appendMutationEvent, appendProgressEvent, candidateFingerprint, readProgressV2, retireAcceptance, writeProgressV2 } from './progress-v2.mjs';
-import { isAllowedTransition, nextStep } from './state-machine.mjs';
+import { TEST_RELEASE_IN_FLIGHT, isAllowedTransition, nextStep } from './state-machine.mjs';
 import { hasReviewBaseline, reviewRequirement, reviewSatisfied } from './review-policy.mjs';
 import { reviewCarried } from './review-carry.mjs';
 import { baseSyncCarryReady, provenBaseSyncCarry } from './base-sync-carry.mjs';
@@ -84,17 +84,25 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
       ? { mode: 'before-final-test', status: derivedBinding(progress, fingerprint) ? 'bound' : 'pending' }
       : null,
   };
-  if (mode === 'lean' && progress.state === 'PLANNING') {
+  // Every step before Gateway A checks the plan as approval would, so a plan it
+  // would reject goes back to the Planner before a review is recorded or the human is asked.
+  const planStates = ['PLANNING', 'PLAN_REVIEWING', 'PARSE_PLAN_REVIEW', ...(workflow.plan_approved ? [] : ['PLAN_PENDING_HUMAN'])];
+  if (mode === 'lean' && planStates.includes(progress.state)) {
     const directory = dirname(progressFile);
     if (existsSync(join(directory, 'plan.md')) && existsSync(join(directory, 'requirements.md'))) {
       try {
         const binding = assertGatewayAPlanContract({ progressFile, progress });
-        workflow.plan_review = planReviewPolicy(binding, progress.plan_review);
+        if (progress.state === 'PLANNING') workflow.plan_review = planReviewPolicy(binding, progress.plan_review);
       } catch (error) {
         workflow.plan_issue = error.message;
       }
     }
   }
+  // A recovery into a repair state is a request for a repair: until the candidate
+  // changes, the Developer repairs instead of reusing the evidence that led here.
+  const recovery = (progress.events || []).findLast((event) => event.type === 'state.recovery_authorized');
+  workflow.repair_pending = Boolean(recovery?.data?.candidate && recovery.data.to === progress.state
+    && recovery.data.candidate === (fingerprint || null));
   const modeConfig = config.preset?.modes?.[mode];
   return {
     progressFile,
@@ -315,12 +323,31 @@ export function deliveryMilestones(progress, requirement = reviewRequirement(pro
 /** CLI form of the run loop's persist step: move from the captured state to effectiveNext exactly once. */
 const MAX_REASON_LENGTH = 300;
 
-// A return to repair or base sync re-runs every later check and gate, so the
-// Orchestrator may make it on observed evidence. Any other recovery needs the user.
-const SELF_RECOVERY_TARGETS = new Set([
-  'IMPLEMENTING', 'REVIEW_FIXING', 'TEST_FIXING', 'GATEWAY_B_FIXING', 'BASE_CHANGED',
-  'HOTFIX_IMPLEMENTING', 'HOTFIX_FIXING', 'HOTFIX_BASE_CHANGED',
-]);
+// A candidate stuck in test may return to repair or base sync on observed evidence
+// without the user: both re-run every later check, Review and gate. Any other recovery,
+// including one before the first full Review, needs the user's instruction.
+const SELF_RECOVERY = {
+  lean: {
+    from: ['TEST_RELEASE', 'TEST_RELEASE_BLOCKED', 'TEST_VERIFYING', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
+    to: ['TEST_FIXING', 'BASE_CHANGED'],
+  },
+  hotfix: {
+    from: ['HOTFIX_TEST_RELEASE', 'HOTFIX_TEST_RELEASE_BLOCKED', 'HOTFIX_TEST_VERIFYING', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY'],
+    to: ['HOTFIX_FIXING', 'HOTFIX_BASE_CHANGED'],
+  },
+};
+
+function selfRecoveryRefusal(status, progress, from, to) {
+  const rule = SELF_RECOVERY[status.input.mode];
+  if (!rule?.from.includes(from) || !rule.to.includes(to)) {
+    return `--recover from ${from} to ${to} requires --authorization-evidence with the user's actual instruction; without it only a candidate stuck in test may return to repair or base sync`;
+  }
+  if (TEST_RELEASE_IN_FLIGHT.includes(progress.delivery?.test?.status)) return 'a test integration or deployment is in flight; resume it instead of recovering';
+  const review = status.input.workflow.review;
+  const fullReview = status.input.mode === 'lean' ? hasReviewBaseline(progress) : Boolean(progress.review_baseline?.fingerprint);
+  if (review.required && !review.carried && !fullReview) return 'the candidate has no full Review yet; a recovery past it requires --authorization-evidence with the user\'s actual instruction';
+  return null;
+}
 
 export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPath = null, from, to, reason = '', recover = false, authorizationEvidence = '' } = {}) {
   if (!from || !to) throw new Error('advance requires --from <state> and --to <state>');
@@ -332,6 +359,7 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
   const markdown = join(dirname(status.progressFile), 'progress.md');
   if (!existsSync(markdown)) throw new Error(`[cc-nexs] progress.md not found beside ${status.progressFile}`);
   if (from === status.input.state && to !== 'HUMAN_INTERVENTION' && !recover
+      && !(status.next.action === 'correct_plan' && to === status.next.next)
       && (status.next.circuitBreaker || ['record_review', 'record_test_verification', 'correct_plan', 'review_amendment', 'request_scope_change'].includes(status.next.action))) {
     throw new Error(`[cc-nexs] ${status.hint}`);
   }
@@ -340,11 +368,19 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
       throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a return to repair or base sync uses --recover --reason "<observed evidence>"; any other recovery adds --authorization-evidence "<the user's instruction>"`);
     }
     const evidence = String(authorizationEvidence).trim();
-    if (!evidence && !SELF_RECOVERY_TARGETS.has(to)) {
-      throw new Error(`[cc-nexs] --recover to ${to} requires --authorization-evidence with the user's actual instruction; a return to a repair or sync state needs only --reason`);
+    const progress = readProgressV2(status.progressFile);
+    if (status.input.mode === 'lean' ? to.startsWith('HOTFIX_') : !/^(?:HOTFIX_|HUMAN_INTERVENTION$|COMPLETE$)/.test(to)) {
+      throw new Error(`[cc-nexs] ${to} is not a ${status.input.mode} state`);
     }
-    if (!evidence && !String(reason).trim()) throw new Error('[cc-nexs] a recovery to a repair or sync state requires --reason with the observed evidence');
-    appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: { from, to, ...(evidence ? { authorization_evidence: evidence } : { orchestrator_reason: String(reason).trim() }) } });
+    if (!evidence) {
+      const refusal = selfRecoveryRefusal(status, progress, from, to);
+      if (refusal) throw new Error(`[cc-nexs] ${refusal}`);
+      if (!String(reason).trim()) throw new Error('[cc-nexs] a recovery to a repair or sync state requires --reason with the observed evidence');
+    }
+    appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: {
+      from, to, candidate: progress.local_verification?.candidate_fingerprint || null,
+      ...(evidence ? { authorization_evidence: evidence } : { orchestrator_reason: String(reason).trim() }),
+    } });
   }
   transitionState(markdown, { from, to, reason });
   const progress = readProgressV2(status.progressFile);

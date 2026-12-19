@@ -8,7 +8,7 @@ import { releaseScope } from './release-scope.mjs';
 import { planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { assertTestAttemptNotInvalidated, candidateFingerprint, readProgressV2, recordConsolidatedReview, recordPlanReview } from './progress-v2.mjs';
-import { resolveFeatureProgress } from './approval-command.mjs';
+import { assertGatewayAPlanContract, resolveFeatureProgress } from './approval-command.mjs';
 import { verificationScopeHash } from './verification-evidence.mjs';
 import { assertReportedFindings, readReviewFindings } from './finding-contract.mjs';
 import { readReviewerResult, resolveReviewPanel } from './review-panel.mjs';
@@ -118,7 +118,11 @@ export function recordLeanReview({
 export function recordLeanPlanReview({ cwd = process.cwd(), featureId, progressPath = null, status, blockingFindings = [], reason = null } = {}) {
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
   const progress = readProgressV2(progressFile);
-  const binding = planApprovalBinding(dirname(progressFile), { requireRiskTier: true, requireDeliveryLane: true });
+  // A passing or skipped review is checked as Gateway A will check it; a blocked one
+  // records the problem so the Planner corrects it.
+  const binding = status === 'blocked'
+    ? planApprovalBinding(dirname(progressFile), { requireRiskTier: true, requireDeliveryLane: true })
+    : assertGatewayAPlanContract({ progressFile, progress });
   const policy = planReviewPolicy(binding, progress.plan_review);
   const carried = status === 'skipped' && policy === 'carry';
   if (status === 'skipped' && policy === 'required') {

@@ -3,6 +3,10 @@
 // Side-effects (calling reviewer, writing progress) live in the orchestrator command, not here.
 
 const TERMINAL = new Set(['COMPLETE']);
+// Test release statuses while the integration or deployment is in flight.
+export const TEST_RELEASE_IN_FLIGHT = ['running', 'deploying', 'awaiting_receipt'];
+// A repair state entered by recovery stays with the Developer until the candidate changes.
+const RECOVERED_REPAIR = { TEST_FIXING: ['lean-developer', 'fix_test'], HOTFIX_FIXING: ['hotfix-developer', 'fix_hotfix'] };
 
 // A recorded result, including the round and the candidate, is the only input
 // to these transitions. The text in a plan or BUG file cannot override it.
@@ -86,6 +90,9 @@ export function nextStep({
       return { next: state, role: enabledRoles.includes('lean-plan-reviewer') ? 'lean-plan-reviewer' : null, action: 'review_amendment' };
     }
     if (workflow.amendment.status === 'blocked') return { next: state, role: null, action: 'request_scope_change', stop: true };
+  }
+  if (workflow.repair_pending && RECOVERED_REPAIR[state] && enabledRoles.includes(RECOVERED_REPAIR[state][0])) {
+    return { next: state, role: RECOVERED_REPAIR[state][0], action: RECOVERED_REPAIR[state][1] };
   }
   if (mode === 'lean' && LEAN_DELTA_STATES.has(state) && workflow.review?.has_baseline === false) {
     return { next: 'CONSOLIDATED_REVIEW', role: null, action: 'continue' };
@@ -290,11 +297,14 @@ function nextStepLean({ state, enabledRoles, humanGateApproved, workflow = {} })
       return { next: 'PLAN_REVIEWING', role: planReviewer, action: 'review_plan' };
     case 'PLAN_REVIEWING':
     case 'PARSE_PLAN_REVIEW':
+      // A plan that Gateway A would reject goes back to the Planner before it is recorded.
+      if (workflow.plan_issue) return { next: 'PLANNING', role: planner, action: 'correct_plan', issue: workflow.plan_issue };
       return { next: state, role: null, action: 'record_plan_review' };
     case 'PLAN_REVIEW_BLOCKED':
       return { next: 'PLANNING', role: planner, action: 'revise_plan' };
     case 'PLAN_PENDING_HUMAN':
       if (planApproved) return { next: 'PLAN_APPROVED', role: null, action: 'continue' };
+      if (workflow.plan_issue) return { next: 'PLANNING', role: planner, action: 'correct_plan', issue: workflow.plan_issue };
       return { next: state, role: null, action: 'await_plan_approval', stop: true };
     case 'PLAN_APPROVED':
       return { next: 'IMPLEMENTING', role: developer, action: 'execute_plan' };
@@ -349,11 +359,11 @@ function nextStepLean({ state, enabledRoles, humanGateApproved, workflow = {} })
       }
       return { next: 'TEST_RELEASE', role: null, action: 'continue' };
     case 'TEST_RELEASE':
-      // A local check that fails here, before the deployment is in flight, sends
-      // the candidate back to repair instead of waiting for a recovery.
+      // A local check that fails here, before the deployment is in flight, is recorded
+      // as a local failure first, so committing the repair cannot erase the route to it.
       if (workflow.local_verification?.exact && workflow.local_verification.status === 'failed'
-        && !['deploying', 'awaiting_receipt'].includes(testReleaseStatus)) {
-        return { next: 'TEST_FIXING', role: developer, action: 'fix_local' };
+        && !TEST_RELEASE_IN_FLIGHT.includes(testReleaseStatus)) {
+        return { next: 'LOCAL_REVERIFY_FAILED', role: null, action: 'continue' };
       }
       return nextTestReleaseStep({
         workflow,

@@ -137,7 +137,7 @@ test('advance refuses a jump the workflow does not take unless a human authorize
       runCcNexsCommand(['advance', '51', '--from', 'HUMAN_INTERVENTION', '--to', 'PLANNING', '--recover', '--authorization-evidence', 'user: replan with the new scope'], { cwd: current.root });
       const recovered = readProgressV2(file);
       assert.equal(recovered.state, 'PLANNING');
-      assert.deepEqual(recovered.events.at(-2).data, { from: 'HUMAN_INTERVENTION', to: 'PLANNING', authorization_evidence: 'user: replan with the new scope' });
+      assert.deepEqual(recovered.events.at(-2).data, { from: 'HUMAN_INTERVENTION', to: 'PLANNING', candidate: null, authorization_evidence: 'user: replan with the new scope' });
     });
   } finally { rmSync(current.root, { recursive: true, force: true }); }
 });

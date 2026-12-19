@@ -8,6 +8,7 @@ import { currentAmendments, unresolvedAmendment } from './plan-paths.mjs';
 import { jsonValuesEqual } from './canonical-json.mjs';
 import { assertVerificationIdentity, verificationDecisions, verificationScopeHash } from './verification-evidence.mjs';
 import { runtimeIdentity } from './runtime-identity.mjs';
+import { TEST_RELEASE_IN_FLIGHT } from './state-machine.mjs';
 import { assertRecordedLocalVerification, validateLocalEvidence } from './local-evidence.mjs';
 
 export const PROGRESS_SCHEMA_VERSION = 2;
@@ -157,7 +158,7 @@ export function assertTestAttemptNotInvalidated(attempt) {
 }
 
 export function assertCandidateMutationAllowed(progress) {
-  if (['running', 'deploying', 'awaiting_receipt'].includes(progress.delivery?.test?.status)) {
+  if (TEST_RELEASE_IN_FLIGHT.includes(progress.delivery?.test?.status)) {
     throw new Error('[cc-nexs] cannot update a repository candidate while test release is running or deploying');
   }
 }

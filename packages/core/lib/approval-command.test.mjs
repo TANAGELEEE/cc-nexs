@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { approveFeatureGate, resolveFeatureProgress } from './approval-command.mjs';
 import { runCcNexsCommand } from './cc-nexs-cli.mjs';
 import { runBaseRelease } from './base-release.mjs';
+import { acquireTestReleaseLock } from './test-release.mjs';
 import { hotfixScopeBinding } from './hotfix-contract.mjs';
 import { planApprovalBinding } from './plan-contract.mjs';
 import {
@@ -407,6 +408,17 @@ test('a plan that Gateway A would reject is corrected during planning, before th
   const status = withPresetEnv(fixture, () => runCcNexsCommand(['status', '20p'], { cwd: fixture.root }));
   assert.equal(status.next.action, 'correct_plan');
   assert.match(status.next.issue, /unknown or unassigned test_delivery repositories: docs/);
+  withPresetEnv(fixture, () => {
+    assert.throws(() => runCcNexsCommand(['record-plan-review', '20p', '--skipped', '--reason', 'low risk'], { cwd: fixture.root }), /unknown or unassigned test_delivery repositories: docs/);
+    const waiting = readProgressV2(fixture.progressFile);
+    waiting.state = 'PLAN_PENDING_HUMAN';
+    writeProgressV2(fixture.progressFile, waiting);
+    writeFileSync(join(fixture.docs, 'progress.md'), '## 当前状态\n\n```yaml\ncurrent_state: PLAN_PENDING_HUMAN\nupdated_at: null\n```\n\n## 历史轨迹\n\n- (尚无)\n');
+    const pending = runCcNexsCommand(['status', '20p'], { cwd: fixture.root }).next;
+    assert.deepEqual([pending.next, pending.action], ['PLANNING', 'correct_plan'], 'a plan changed while waiting for approval goes back before the human is asked');
+    runCcNexsCommand(['advance', '20p', '--from', 'PLAN_PENDING_HUMAN', '--to', 'PLANNING', '--reason', 'plan corrected'], { cwd: fixture.root });
+    assert.equal(readProgressV2(fixture.progressFile).state, 'PLANNING');
+  });
 });
 
 test('Lean Gateway A requires an explicit lane and a deployable test target', () => {
@@ -1133,13 +1145,22 @@ test('base preflight in TEST_RELEASE moves to BASE_CHANGED unless a deployment i
     fixture.git(fixture.repo, ['add', 'candidate.txt']);
     fixture.git(fixture.repo, ['commit', '-m', 'overlap']);
     fixture.git(fixture.repo, ['push', 'origin', 'main']);
-    const deploying = readProgressV2(fixture.progressFile);
-    deploying.state = 'TEST_RELEASE';
-    deploying.delivery.test.status = 'deploying';
-    writeProgressV2(fixture.progressFile, deploying);
-    const held = runCcNexsCommand(['base-preflight', 'preflight-release'], { cwd: fixture.root });
-    assert.equal(held.status, 'base_changed');
-    assert.equal(held.state, 'TEST_RELEASE', 'an in-flight deployment keeps its state');
+    for (const status of ['running', 'deploying', 'awaiting_receipt']) {
+      const inFlight = readProgressV2(fixture.progressFile);
+      inFlight.state = 'TEST_RELEASE';
+      inFlight.delivery.test.status = status;
+      writeProgressV2(fixture.progressFile, inFlight);
+      const held = runCcNexsCommand(['base-preflight', 'preflight-release'], { cwd: fixture.root });
+      assert.equal(held.status, 'base_changed');
+      assert.equal(held.state, 'TEST_RELEASE', `a ${status} test release keeps its state`);
+    }
+    const starting = readProgressV2(fixture.progressFile);
+    starting.delivery.test.status = 'idle';
+    writeProgressV2(fixture.progressFile, starting);
+    const unlock = acquireTestReleaseLock(fixture.progressFile);
+    try {
+      assert.equal(runCcNexsCommand(['base-preflight', 'preflight-release'], { cwd: fixture.root }).state, 'TEST_RELEASE', 'a release holding the lock keeps its state');
+    } finally { unlock(); }
     const idle = readProgressV2(fixture.progressFile);
     idle.delivery.test.status = 'idle';
     writeProgressV2(fixture.progressFile, idle);

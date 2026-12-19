@@ -281,9 +281,27 @@ test('lean mode: a local failure found in TEST_RELEASE before deployment returns
     state: 'TEST_RELEASE', enabledRoles: leanRoles, mode: 'lean',
     workflow: { local_verification: { status: 'failed', exact: true, context: 'implementation' }, test_release: { policy: 'auto_if_ready', status } },
   });
-  assert.deepEqual(step('idle'), { next: 'TEST_FIXING', role: 'lean-developer', action: 'fix_local' });
+  assert.deepEqual(step('idle'), { next: 'LOCAL_REVERIFY_FAILED', role: null, action: 'continue' });
   assert.deepEqual(step('deploying'), { next: 'TEST_RELEASE', role: null, action: 'poll_test_release' }, 'an in-flight deployment is finished first');
-  assert.equal(isAllowedTransition({ mode: 'lean', from: 'TEST_RELEASE', to: 'TEST_FIXING', next: 'TEST_FIXING' }), true);
+  assert.notEqual(step('running').next, 'LOCAL_REVERIFY_FAILED', 'a running integration is finished first');
+  assert.deepEqual(nextStep({ state: 'LOCAL_REVERIFY_FAILED', enabledRoles: leanRoles, mode: 'lean', workflow: { local_verification: { status: 'failed', exact: true, context: 'test' } } }),
+    { next: 'TEST_FIXING', role: 'lean-developer', action: 'fix_local' });
+});
+
+test('a recovered repair state stays with the Developer while repair_pending holds', () => {
+  for (const [mode, state, role, action] of [['lean', 'TEST_FIXING', 'lean-developer', 'fix_test'], ['hotfix', 'HOTFIX_FIXING', 'hotfix-developer', 'fix_hotfix']]) {
+    const roles = mode === 'lean' ? leanRoles : ['hotfix-developer', 'hotfix-reviewer', 'hotfix-verifier'];
+    const passed = { status: 'passed', exact: true, context: mode === 'lean' ? 'test' : 'hotfix_fix' };
+    assert.deepEqual(nextStep({ state, mode, enabledRoles: roles, workflow: { repair_pending: true, local_verification: passed } }), { next: state, role, action });
+    assert.notEqual(nextStep({ state, mode, enabledRoles: roles, workflow: { local_verification: passed } }).action, action);
+  }
+});
+
+test('lean mode: a plan Gateway A would reject returns to the Planner from review or the approval wait', () => {
+  for (const state of ['PLAN_REVIEWING', 'PARSE_PLAN_REVIEW', 'PLAN_PENDING_HUMAN']) {
+    assert.deepEqual(nextStep({ state, enabledRoles: leanRoles, mode: 'lean', workflow: { plan_issue: 'unknown repository: docs' } }),
+      { next: 'PLANNING', role: 'lean-planner', action: 'correct_plan', issue: 'unknown repository: docs' });
+  }
 });
 
 test('lean mode: Gateway B scope feedback returns to Planner and Gateway A', () => {

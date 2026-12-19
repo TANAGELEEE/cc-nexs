@@ -270,7 +270,7 @@ function resolveVerificationContext(progress) {
     if (['HOTFIX_FIXING', 'HOTFIX_LOCAL_REVERIFYING'].includes(progress.state)) return 'hotfix_fix';
     return existing || 'implementation';
   }
-  if (['TEST_FIXING'].includes(progress.state)) return 'test';
+  if (['TEST_FIXING', 'TEST_RELEASE'].includes(progress.state)) return 'test';
   if (['GATEWAY_B_FIXING', 'GATEWAY_B_LOCAL_REVERIFYING'].includes(progress.state)) return 'gateway_b';
   if (['REVIEW_FIXING', 'LOCAL_REVERIFYING'].includes(progress.state)) return existing || 'review';
   return existing || 'implementation';

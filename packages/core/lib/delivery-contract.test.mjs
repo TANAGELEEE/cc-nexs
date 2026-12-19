@@ -515,6 +515,39 @@ test('S1 · repeated test failures keep returning to repair without a human stop
   f.step('TEST_VERIFY_FAILED', 'TEST_FIXING');
 });
 
+test('S2 · a local failure found in TEST_RELEASE is repaired, committed and released without a recovery', t => {
+  const f = fixture(t);
+  f.local();
+  assert.equal(f.ledger().state, 'TEST_RELEASE');
+  const failed = f.call('verify-local', '--failed', '--evidence-json',
+    json({ ...f.localRow(), result: 'failed', exit_code: 1, proof: 'result.txt is stale' }), '--advance');
+  assert.equal(f.ledger().state, 'LOCAL_REVERIFY_FAILED', 'the failure is persisted before the repair');
+  assert.deepEqual([failed.route.next.role, failed.route.next.action], ['lean-developer', 'fix_local']);
+  f.commit('repaired value');
+  const repair = f.call('next').next;
+  f.step('LOCAL_REVERIFY_FAILED', repair.next);
+  f.local();
+  assert.equal(f.ledger().state, 'TEST_RELEASE');
+  f.verify(f.deploy());
+  assert.equal(f.ledger().state, 'RELEASE_PENDING_HUMAN');
+});
+
+test('S3 · a recovery into repair dispatches the Developer until the candidate changes', t => {
+  const f = fixture(t);
+  f.local();
+  const attempt = f.deploy();
+  const state = f.ledger().state;
+  f.call('advance', '--from', state, '--to', 'TEST_FIXING', '--recover', '--reason', 'TV-001 shows the candidate keeps the stale result');
+  assert.deepEqual([f.call('next').next.role, f.call('next').next.action], ['lean-developer', 'fix_test']);
+  f.call('verify-local', '--passed', '--evidence-json', json(f.localRow()), '--advance');
+  assert.equal(f.ledger().state, 'TEST_FIXING', 'the earlier local pass cannot replace the repair');
+  assert.equal(f.call('next').next.action, 'fix_test');
+  f.commit('repaired value');
+  assert.equal(f.call('next').next.action, 'verify_local');
+  f.local();
+  assert.notEqual(f.deploy().id, attempt.id);
+});
+
 test('A4 · Skipping a blocked plan cannot turn it into an automatic approval', t => {
   const f = fixture(t, { auto: true, phase: 'planning' });
   f.call('record-plan-review', '--blocked', '--finding', 'P1 incorrect scope');
