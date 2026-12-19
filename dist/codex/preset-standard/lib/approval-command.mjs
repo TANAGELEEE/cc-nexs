@@ -73,15 +73,8 @@ export function approveFeatureGate({
     if (before.state !== 'PLAN_PENDING_HUMAN') {
       throw new Error(`plan gate requires PLAN_PENDING_HUMAN, found ${before.state}`);
     }
-    const binding = planApprovalBinding(dirname(progressFile), {
-      requireRiskTier: true,
-      requireDeliveryLane: true,
-    });
-    binding.test_targets = assertLeanTestDeliveryContract({ binding, progress: before, progressFile });
+    const binding = assertGatewayAPlanContract({ progressFile, progress: before });
     binding.delivery_contract_version = 2;
-    assertRequirementTraceability(dirname(progressFile));
-    const scope = extractApprovalScope(readFileSync(join(dirname(progressFile), 'plan.md'), 'utf8'));
-    taskPaths(scope, Object.keys(binding.test_delivery), { strict: true });
     if (before.plan_review?.plan_sha256 !== binding.combined_sha256) {
       throw new Error('[cc-nexs] Gateway A requires a recorded disposition for the current plan; run /cc-nexs:plan <id> to review it or record an eligible skip');
     }
@@ -200,6 +193,19 @@ function assertAutoPlanEligible({ binding, progress, progressFile, approver }) {
     throw new Error(`[cc-nexs] plan is not eligible for --auto-plan; stop at Gateway A for human approval (${reasons.join('; ')})`);
   }
   return { authorization: 'init --auto-plan', checked: ['fast-track', 'low/medium risk', 'plan review not blocked', 'no sensitive task paths'] };
+}
+
+// The Gateway A checks that do not depend on the review disposition. The
+// workflow snapshot runs them while planning, so a plan approval would reject
+// is corrected before the human is asked.
+export function assertGatewayAPlanContract({ progressFile, progress }) {
+  const directory = dirname(progressFile);
+  const binding = planApprovalBinding(directory, { requireRiskTier: true, requireDeliveryLane: true });
+  binding.test_targets = assertLeanTestDeliveryContract({ binding, progress, progressFile });
+  assertRequirementTraceability(directory);
+  const scope = extractApprovalScope(readFileSync(join(directory, 'plan.md'), 'utf8'));
+  taskPaths(scope, Object.keys(binding.test_delivery), { strict: true });
+  return binding;
 }
 
 function assertLeanTestDeliveryContract({ binding, progress, progressFile }) {

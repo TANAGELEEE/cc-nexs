@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { resolveFeatureProgress } from './approval-command.mjs';
+import { assertGatewayAPlanContract, resolveFeatureProgress } from './approval-command.mjs';
 import { findWorkspaceRoot, loadCandidateConfig, resolveCandidateContext } from './candidate-context.mjs';
-import { planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
+import { planReviewPolicy } from './plan-contract.mjs';
 import { transitionMarkdown, transitionState } from './progress-io.mjs';
 import { appendMutationEvent, appendProgressEvent, candidateFingerprint, readProgressV2, retireAcceptance, writeProgressV2 } from './progress-v2.mjs';
 import { isAllowedTransition, nextStep } from './state-machine.mjs';
@@ -88,7 +88,7 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
     const directory = dirname(progressFile);
     if (existsSync(join(directory, 'plan.md')) && existsSync(join(directory, 'requirements.md'))) {
       try {
-        const binding = planApprovalBinding(directory, { requireRiskTier: true, requireDeliveryLane: true });
+        const binding = assertGatewayAPlanContract({ progressFile, progress });
         workflow.plan_review = planReviewPolicy(binding, progress.plan_review);
       } catch (error) {
         workflow.plan_issue = error.message;

@@ -395,6 +395,20 @@ test('Lean Gateway A rejects incomplete or mistyped test delivery topology befor
   assert.equal(readProgressV2(fixture.progressFile).state, 'PLAN_PENDING_HUMAN');
 });
 
+test('a plan that Gateway A would reject is corrected during planning, before the human is asked', () => {
+  const fixture = createFeature({ id: '20p', mode: 'lean', state: 'PLANNING' });
+  if (!existsSync(join(fixture.docs, 'requirements.md'))) writeFileSync(join(fixture.docs, 'requirements.md'), '# Requirements\n');
+  writeLeanPlan(fixture.docs, [
+    '- risk_tier: medium',
+    '- delivery_lane: fast-track',
+    '- test_delivery.api: deploy',
+    '- test_delivery.docs: local',
+  ]);
+  const status = withPresetEnv(fixture, () => runCcNexsCommand(['status', '20p'], { cwd: fixture.root }));
+  assert.equal(status.next.action, 'correct_plan');
+  assert.match(status.next.issue, /unknown or unassigned test_delivery repositories: docs/);
+});
+
 test('Lean Gateway A requires an explicit lane and a deployable test target', () => {
   const fixture = createFeature({ id: '20b', mode: 'lean', state: 'PLAN_PENDING_HUMAN' });
   const approve = () => approveFeatureGate({
