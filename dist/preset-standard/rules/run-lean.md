@@ -16,7 +16,7 @@ For extra paths needed by the same approved AC use `amend-plan <id> --ac <AC> --
 
 ## Review and acceptance
 
-The controller decides whether a consolidated Review is needed from plan risk, the full candidate change and project policy. It runs before test. Use `/cc-nexs:lean-review <id>` for `review_candidate` or a legacy `review_tested_candidate`, `--closure` for `review_delta` and `--gateway-b-delta` for `review_gateway_b_delta`. Record the disposition before routing. Honor a carried Review. A blocked delta stops at the existing circuit breaker.
+The controller decides whether a consolidated Review is needed from plan risk, the full candidate change and project policy. It runs before test. Use `/cc-nexs:lean-review <id>` for `review_candidate` or a legacy `review_tested_candidate`, `--closure` for `review_delta` and `--gateway-b-delta` for `review_gateway_b_delta`. Record the disposition before routing. Honor a carried Review. A blocked delta returns to repair.
 
 For `verify_test` or `verify_test_regression` follow `/cc-nexs:lean-verify <id>`. Cover the approved user paths, deferred checks and observable unproven findings. Report the whole result before repair. Rerun failed, blocked, affected and smoke checks, citing unchanged evidence only where the controller permits. Separate live checks from local results, carried checks and authorized waivers.
 
