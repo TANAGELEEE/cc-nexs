@@ -261,7 +261,7 @@ test('lean mode: a recorded verification resumes idempotently after an orchestra
   }), { next: 'TEST_VERIFIED', role: null, action: 'continue' });
 });
 
-test('lean mode: Gateway B implementation feedback uses one delta review before a new test release', () => {
+test('lean mode: Gateway B implementation feedback is repaired through delta reviews before a new test release', () => {
   assert.deepEqual(nextStep({ state: 'GATEWAY_B_CHANGE_REQUESTED', enabledRoles: leanRoles, mode: 'lean' }), {
     next: 'GATEWAY_B_FIXING', role: 'lean-developer', action: 'fix_gateway_b_feedback',
   });
@@ -271,8 +271,11 @@ test('lean mode: Gateway B implementation feedback uses one delta review before 
   assert.deepEqual(nextStep({ state: 'GATEWAY_B_LOCAL_REVERIFYING', enabledRoles: leanRoles, mode: 'lean' }), {
     next: 'GATEWAY_B_DELTA_REVIEW', role: 'lean-reviewer', action: 'review_gateway_b_delta',
   });
-  const blocked = nextStep({ state: 'GATEWAY_B_DELTA_REVIEW_BLOCKED', enabledRoles: leanRoles, mode: 'lean' });
+  const delta = (gateway_b_delta_attempts) => nextStep({ state: 'GATEWAY_B_DELTA_REVIEW_BLOCKED', enabledRoles: leanRoles, mode: 'lean', thresholds: { review_revision: 3, fix_per_bug: 2 }, workflow: { review: { gateway_b_delta_attempts } } });
+  assert.deepEqual(delta(1), { next: 'GATEWAY_B_FIXING', role: 'lean-developer', action: 'fix_review' }, 'a blocked delta repairs again without a human');
+  const blocked = delta(3);
   assert.equal(blocked.next, 'HUMAN_INTERVENTION');
+  assert.equal(blocked.circuitBreaker, 'gateway_b_review');
   assert.equal(blocked.stop, true);
 });
 

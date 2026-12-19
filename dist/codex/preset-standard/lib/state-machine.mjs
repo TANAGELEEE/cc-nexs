@@ -424,6 +424,8 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       if (reviewCarried) return { next: 'CANDIDATE_READY', role: null, action: 'continue_to_test' };
       return { next: 'GATEWAY_B_DELTA_REVIEW', role: reviewer, action: 'review_gateway_b_delta' };
     case 'GATEWAY_B_DELTA_REVIEW_BLOCKED':
+      // Like a blocked closure: repair again, and stop only after repeated blocks.
+      if (developer && gatewayBDeltaAttempts < thresholds.review_revision) return { next: 'GATEWAY_B_FIXING', role: developer, action: 'fix_review' };
       return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'gateway_b_review', stop: true };
     case 'BASE_MERGING':
       if (workflow.base_release?.status === 'succeeded') {
