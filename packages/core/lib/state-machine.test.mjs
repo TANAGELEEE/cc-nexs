@@ -279,6 +279,16 @@ test('lean mode: Gateway B implementation feedback is repaired through delta rev
   assert.equal(blocked.stop, true);
 });
 
+test('lean mode: a local failure found in TEST_RELEASE before deployment returns to repair', () => {
+  const step = (status) => nextStep({
+    state: 'TEST_RELEASE', enabledRoles: leanRoles, mode: 'lean',
+    workflow: { local_verification: { status: 'failed', exact: true, context: 'implementation' }, test_release: { policy: 'auto_if_ready', status } },
+  });
+  assert.deepEqual(step('idle'), { next: 'TEST_FIXING', role: 'lean-developer', action: 'fix_local' });
+  assert.deepEqual(step('deploying'), { next: 'TEST_RELEASE', role: null, action: 'poll_test_release' }, 'an in-flight deployment is finished first');
+  assert.equal(isAllowedTransition({ mode: 'lean', from: 'TEST_RELEASE', to: 'TEST_FIXING', next: 'TEST_FIXING' }), true);
+});
+
 test('lean mode: Gateway B scope feedback returns to Planner and Gateway A', () => {
   assert.deepEqual(nextStep({ state: 'SCOPE_CHANGE_REQUESTED', enabledRoles: leanRoles, mode: 'lean' }), {
     next: 'PLANNING', role: 'lean-planner', action: 'revise_plan_for_gateway_b',

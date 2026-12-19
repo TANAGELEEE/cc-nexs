@@ -365,6 +365,12 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       }
       return { next: 'TEST_RELEASE', role: null, action: 'continue' };
     case 'TEST_RELEASE':
+      // A local check that fails here, before the deployment is in flight, sends
+      // the candidate back to repair instead of waiting for a recovery.
+      if (workflow.local_verification?.exact && workflow.local_verification.status === 'failed'
+        && !['deploying', 'awaiting_receipt'].includes(testReleaseStatus)) {
+        return { next: 'TEST_FIXING', role: developer, action: 'fix_local' };
+      }
       return nextTestReleaseStep({
         workflow,
         verifier,

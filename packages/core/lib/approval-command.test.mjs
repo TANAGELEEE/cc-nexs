@@ -1112,6 +1112,29 @@ test('base preflight moves a drifted candidate to BASE_CHANGED before Gateway B 
   });
 });
 
+test('base preflight in TEST_RELEASE moves to BASE_CHANGED unless a deployment is in flight', () => {
+  const fixture = createEnvironmentBlockedCandidate('lean', 'preflight-release');
+  withPresetEnv(fixture, () => {
+    writeFileSync(join(fixture.repo, 'candidate.txt'), 'other implementation\n');
+    fixture.git(fixture.repo, ['add', 'candidate.txt']);
+    fixture.git(fixture.repo, ['commit', '-m', 'overlap']);
+    fixture.git(fixture.repo, ['push', 'origin', 'main']);
+    const deploying = readProgressV2(fixture.progressFile);
+    deploying.state = 'TEST_RELEASE';
+    deploying.delivery.test.status = 'deploying';
+    writeProgressV2(fixture.progressFile, deploying);
+    const held = runCcNexsCommand(['base-preflight', 'preflight-release'], { cwd: fixture.root });
+    assert.equal(held.status, 'base_changed');
+    assert.equal(held.state, 'TEST_RELEASE', 'an in-flight deployment keeps its state');
+    const idle = readProgressV2(fixture.progressFile);
+    idle.delivery.test.status = 'idle';
+    writeProgressV2(fixture.progressFile, idle);
+    const moved = runCcNexsCommand(['base-preflight', 'preflight-release'], { cwd: fixture.root });
+    assert.equal(moved.state, 'BASE_CHANGED', 'an undeployed candidate syncs without a recovery authorization');
+    assert.equal(readProgressV2(fixture.progressFile).state, 'BASE_CHANGED');
+  });
+});
+
 test('protected MR pending is resumed and remote merge reconciles ledger and cleanup', () => {
   const fixture = createEnvironmentBlockedCandidate('hotfix', 'mr-resume');
   withPresetEnv(fixture, () => {

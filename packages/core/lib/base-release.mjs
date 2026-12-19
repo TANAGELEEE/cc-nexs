@@ -171,8 +171,9 @@ function executeBaseRelease(context) {
 }
 
 // States where a tested candidate waits for, or is about to request, Gateway B.
+// TEST_RELEASE counts only while no deployment is in flight.
 const PREFLIGHT_STATES = {
-  lean: new Set(['CANDIDATE_READY', 'TEST_VERIFIED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', 'RELEASE_PENDING_HUMAN']),
+  lean: new Set(['CANDIDATE_READY', 'TEST_RELEASE', 'TEST_VERIFIED', 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', 'RELEASE_PENDING_HUMAN']),
   hotfix: new Set(['HOTFIX_TEST_VERIFIED', 'HOTFIX_TEST_DEPLOYED_NEEDS_MANUAL_VERIFY', 'HOTFIX_RELEASE_PENDING_HUMAN']),
 };
 
@@ -190,7 +191,8 @@ export function preflightBaseRelease({ cwd = process.cwd(), featureId, progressP
   const drift = results.filter((item) => item.status === 'base_changed');
   const { progress } = context;
   let state = progress.state;
-  if (drift.length && PREFLIGHT_STATES[progress.mode]?.has(state)) {
+  const deploying = state === 'TEST_RELEASE' && ['deploying', 'awaiting_receipt'].includes(progress.delivery?.test?.status);
+  if (drift.length && PREFLIGHT_STATES[progress.mode]?.has(state) && !deploying) {
     const to = progress.mode === 'hotfix' ? 'HOTFIX_BASE_CHANGED' : 'BASE_CHANGED';
     transitionState(join(dirname(context.progressFile), 'progress.md'), {
       from: state,
