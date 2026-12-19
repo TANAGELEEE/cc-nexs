@@ -440,3 +440,10 @@ test('hotfix mode: P0/P1 are reviewed before test, P2/P3 go from local checks st
   const carried = nextStep({ state: 'HOTFIX_LOCAL_REVERIFYING', enabledRoles: hotfixRoles, mode: 'hotfix', workflow: { review: { required: true }, base_sync: { carried: true, approved: true } } });
   assert.deepEqual(carried, { next: 'HOTFIX_BASE_MERGING', role: null, action: 'release_base' }, 'a synced tested Hotfix goes to its MR');
 });
+
+test('an interrupted integration that is still running is polled, not restarted', () => {
+  for (const [mode, state, roles] of [['lean', 'TEST_RELEASE', ['lean-developer', 'lean-verifier']], ['hotfix', 'HOTFIX_TEST_RELEASE', ['hotfix-developer', 'hotfix-verifier']]]) {
+    const step = nextStep({ state, mode, enabledRoles: roles, workflow: { test_release: { policy: 'auto_if_ready', status: 'running' } } });
+    assert.deepEqual(step, { next: state, role: null, action: 'poll_test_release' });
+  }
+});

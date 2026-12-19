@@ -234,7 +234,7 @@ function nextHotfixTestReleaseStep({ workflow, verifier }) {
   if (status === 'succeeded') {
     return { next: 'HOTFIX_TEST_VERIFYING', role: verifier, action: attempt > 1 ? 'verify_hotfix_regression' : 'verify_hotfix_test' };
   }
-  if (['deploying', 'awaiting_receipt'].includes(status)) return { next: 'HOTFIX_TEST_RELEASE', role: null, action: 'poll_test_release' };
+  if (TEST_RELEASE_IN_FLIGHT.includes(status)) return { next: 'HOTFIX_TEST_RELEASE', role: null, action: 'poll_test_release' };
   if (status === 'configuration_blocked') return { next: 'HOTFIX_TEST_RELEASE_BLOCKED', role: null, action: 'configure_test_release', stop: true };
   if (status === 'merge_conflict') return { next: 'HOTFIX_TEST_MERGE_CONFLICT', role: null, action: 'resolve_test_conflict' };
   if (status === 'failed') return { next: 'HOTFIX_TEST_RELEASE_BLOCKED', role: null, action: 'await_human', stop: true };
@@ -335,14 +335,16 @@ function nextStepLean({ state, enabledRoles, humanGateApproved, workflow = {} })
     case 'REVIEW_FIXING':
     case 'TEST_FIXING':
       return { next: 'LOCAL_REVERIFYING', role: null, action: 'verify_local' };
-    case 'LOCAL_REVERIFY_FAILED':
-      if (workflow.local_verification?.context === 'test') {
+    case 'LOCAL_REVERIFY_FAILED': {
+      const context = workflow.local_verification?.context || workflow.local_verification?.last_context;
+      if (context === 'test') {
         return { next: 'TEST_FIXING', role: developer, action: 'fix_local' };
       }
-      if (workflow.local_verification?.context === 'gateway_b') {
+      if (context === 'gateway_b') {
         return { next: 'GATEWAY_B_FIXING', role: developer, action: 'fix_local' };
       }
       return { next: 'REVIEW_FIXING', role: developer, action: 'fix_local' };
+    }
     case 'LOCAL_REVERIFYING':
       // A repair goes straight back to test when no Review is required or the earlier
       // Review carries to it; only unresolved findings or a sensitive change get a delta
@@ -455,7 +457,7 @@ function nextTestReleaseStep({ workflow, verifier, initial, regression, verified
   if (status === 'succeeded') {
     return { ...(attempt > 1 ? regression : initial), role: verifier };
   }
-  if (['deploying', 'awaiting_receipt'].includes(status)) {
+  if (TEST_RELEASE_IN_FLIGHT.includes(status)) {
     return { next: 'TEST_RELEASE', role: null, action: 'poll_test_release' };
   }
   if (status === 'merge_conflict') return { next: 'TEST_MERGE_CONFLICT', role: null, action: 'resolve_test_conflict' };

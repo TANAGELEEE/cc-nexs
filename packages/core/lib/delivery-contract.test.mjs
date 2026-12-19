@@ -523,10 +523,9 @@ test('S2 · a local failure found in TEST_RELEASE is repaired, committed and rel
   const failed = f.call('verify-local', '--failed', '--evidence-json',
     json({ ...f.localRow(), result: 'failed', exit_code: 1, proof: 'result.txt is stale' }), '--advance');
   assert.equal(f.ledger().state, 'LOCAL_REVERIFY_FAILED', 'the failure is persisted before the repair');
-  assert.deepEqual([failed.route.next.role, failed.route.next.action], ['lean-developer', 'fix_local']);
+  assert.deepEqual([failed.route.next.next, failed.route.next.role, failed.route.next.action], ['TEST_FIXING', 'lean-developer', 'fix_local']);
   f.commit('repaired value');
-  const repair = f.call('next').next;
-  f.step('LOCAL_REVERIFY_FAILED', repair.next);
+  f.step('LOCAL_REVERIFY_FAILED', failed.route.next.next);
   f.local();
   assert.equal(f.ledger().state, 'TEST_RELEASE');
   f.verify(f.deploy());
@@ -547,6 +546,41 @@ test('S3 · a recovery into repair dispatches the Developer until the candidate 
   assert.equal(f.call('next').next.action, 'verify_local');
   f.local();
   assert.notEqual(f.deploy().id, attempt.id);
+});
+
+test('S4 · a deployment in flight finishes before a local result or a recovery can replace its evidence', t => {
+  const f = fixture(t);
+  f.local();
+  const driver = join(f.cwd, 'fixture.mjs');
+  const succeeded = read(driver);
+  writeFileSync(driver, succeeded.replace("status:'succeeded'", "status:'pending'"));
+  const attempt = f.deploy();
+  assert.equal(f.ledger().delivery.test.status, 'deploying');
+  const failedRow = json({ ...f.localRow(), result: 'failed', exit_code: 1, proof: 'result.txt is stale' });
+  assert.throws(() => f.call('verify-local', '--failed', '--evidence-json', failedRow), /test release is in flight/);
+  assert.throws(() => f.call('advance', '--from', 'TEST_RELEASE', '--to', 'TEST_FIXING', '--recover', '--reason', 'stale result'), /in flight|running/);
+  assert.equal(f.call('next').next.action, 'poll_test_release');
+  writeFileSync(driver, succeeded);
+  assert.equal(f.call('release-test', '--resume').attempt.id, attempt.id);
+  const failed = f.call('verify-local', '--failed', '--evidence-json', failedRow, '--advance');
+  assert.equal(f.ledger().state, 'LOCAL_REVERIFY_FAILED');
+  assert.equal(failed.route.next.next, 'TEST_FIXING');
+  f.commit('repaired value');
+  assert.equal(f.call('next').next.next, 'TEST_FIXING', 'committing the repair keeps the same repair target');
+  f.step('LOCAL_REVERIFY_FAILED', 'TEST_FIXING');
+  f.local();
+  assert.equal(f.ledger().state, 'TEST_RELEASE');
+});
+
+test('S5 · a recovered repair cannot be advanced past until the candidate changes', t => {
+  const f = fixture(t);
+  f.local();
+  f.deploy();
+  f.call('advance', '--from', f.ledger().state, '--to', 'TEST_FIXING', '--recover', '--reason', 'TV-001 shows the stale result');
+  assert.throws(() => f.step('TEST_FIXING', 'LOCAL_REVERIFYING'), /has not changed the candidate/);
+  f.commit('repaired value');
+  f.local();
+  assert.equal(f.ledger().state, 'TEST_RELEASE');
 });
 
 test('A4 · Skipping a blocked plan cannot turn it into an automatic approval', t => {

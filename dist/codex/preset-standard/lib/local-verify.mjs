@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { assertLocalCandidateWorktree, resolveCandidateContext } from './candidate-context.mjs';
+import { TEST_RELEASE_IN_FLIGHT } from './state-machine.mjs';
 import { resolveCliCommand } from './cli-command.mjs';
 import { assertHotfixCandidatePaths } from './hotfix-contract.mjs';
 import { assertCompileChecksNotDeferred, assertRecordedLocalVerification, compileLevelChecks, extractLocalVerificationChecks, validateLocalEvidence } from './local-evidence.mjs';
@@ -63,6 +64,10 @@ export function runLocalVerification({
     : ['BUILD', 'TEST_RELEASE', 'FINAL_QA', 'ACCEPTANCE', 'RELEASE_PENDING_HUMAN', 'IMPLEMENTING', 'REVIEW_FIXING', 'TEST_FIXING', 'GATEWAY_B_FIXING', 'LOCAL_VERIFYING', 'LOCAL_REVERIFYING', 'GATEWAY_B_LOCAL_REVERIFYING'];
   if (!allowedStates.includes(context.progress.state)) {
     throw new Error(`[cc-nexs] local verification is not valid from ${context.progress.state}`);
+  }
+  // A local result would replace the evidence the in-flight deployment is bound to.
+  if (TEST_RELEASE_IN_FLIGHT.includes(context.progress.delivery?.test?.status)) {
+    throw new Error('[cc-nexs] a test release is in flight; finish it with release-test --resume, then rerun local verification');
   }
   const driver = normalizeDriver(context.config.mergedWorkflow?.local_verify?.driver, context.workspaceRoot);
   const expectedChecks = extractLocalVerificationChecks(scope);

@@ -12,6 +12,7 @@ import { runCcNexsCommand } from './cc-nexs-cli.mjs';
 import { recordReviewFixture } from '../test/review-fixture.mjs';
 import { createProgressV2, readProgressV2, writeProgressV2 } from './progress-v2.mjs';
 import { advanceFeatureState, buildWorkflowSnapshot, featureStatus, unrecognizedEvents } from './workflow-snapshot.mjs';
+import { acquireTestReleaseLock } from './test-release.mjs';
 
 function fixture(mutate = () => {}) {
   const root = mkdtempSync(join(tmpdir(), 'cc-nexs-snapshot-'));
@@ -175,6 +176,15 @@ test('the Orchestrator returns a stuck candidate in test to repair on observed e
     assert.throws(() => advance(blocked, '--from', 'TEST_FIXING', '--to', 'HOTFIX_FIXING', '--recover', '--authorization-evidence', 'user: go'), /not a lean state/);
     const running = make('TEST_RELEASE', { status: 'running' });
     assert.throws(() => advance(running, '--from', 'TEST_RELEASE', '--to', 'BASE_CHANGED', '--recover', '--reason', 'base moved'), /in flight/);
+    const locked = make('TEST_RELEASE_BLOCKED');
+    const unlock = acquireTestReleaseLock(join(locked.docs, 'progress.json'));
+    try {
+      assert.throws(() => advance(locked, '--from', 'TEST_RELEASE_BLOCKED', '--to', 'BASE_CHANGED', '--recover', '--reason', 'base moved'), /a test release is running/);
+    } finally { unlock(); }
+    assert.equal(readProgressV2(join(locked.docs, 'progress.json')).events.filter((event) => event.type === 'state.recovery_authorized').length, 0);
+    for (const to of ['PARSE_HOTFIX_REVIEW', 'PARSE_HOTFIX_DELTA_REVIEW', 'PARSE_HOTFIX_TEST']) {
+      assert.throws(() => advance(locked, '--from', 'TEST_RELEASE_BLOCKED', '--to', to, '--recover', '--authorization-evidence', 'user: go'), /not a lean state/);
+    }
     const unreviewed = make('TEST_RELEASE_BLOCKED', { reviewed: false });
     assert.throws(() => advance(unreviewed, '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover', '--reason', 'deploy failed'), /no full Review/);
   } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }

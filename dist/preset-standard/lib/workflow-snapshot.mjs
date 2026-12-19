@@ -15,7 +15,7 @@ import { assertReleaseExceptionCurrent } from './release-exception.mjs';
 import { assertReleaseAcceptance, derivedBinding } from './release-evidence.mjs';
 import { unresolvedAmendment } from './plan-paths.mjs';
 import { releaseScope } from './release-scope.mjs';
-import { readFeatureConfig, resolveTestReleasePolicy } from './test-release.mjs';
+import { acquireTestReleaseLock, readFeatureConfig, resolveTestReleasePolicy } from './test-release.mjs';
 import { taskFilesDir } from './verify-artifacts.mjs';
 
 /** Build the nextStep() input that commands/run.md describes, from authoritative progress and config. */
@@ -55,6 +55,8 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
     local_verification: {
       status: progress.local_verification?.status || 'idle',
       context: progress.local_verification?.context || null,
+      // Committing a repair clears the context; the failed attempt keeps where it came from.
+      last_context: latestLocalAttempt?.context || null,
       exact: exactLocal && latestLocalAttempt.status === progress.local_verification.status,
     },
     review: {
@@ -93,6 +95,9 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
       try {
         const binding = assertGatewayAPlanContract({ progressFile, progress });
         if (progress.state === 'PLANNING') workflow.plan_review = planReviewPolicy(binding, progress.plan_review);
+        else if (progress.state === 'PLAN_PENDING_HUMAN' && progress.plan_review?.plan_sha256 && progress.plan_review.plan_sha256 !== binding.combined_sha256) {
+          workflow.plan_issue = 'the plan changed after its review; return to PLANNING so the corrected plan is reviewed before approval';
+        }
       } catch (error) {
         workflow.plan_issue = error.message;
       }
@@ -363,26 +368,42 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
       && (status.next.circuitBreaker || ['record_review', 'record_test_verification', 'correct_plan', 'review_amendment', 'request_scope_change'].includes(status.next.action))) {
     throw new Error(`[cc-nexs] ${status.hint}`);
   }
-  if (status.input.state === from && (recover || !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, hasBaseline: status.input.workflow.review.has_baseline, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried }))) {
-    if (!recover) {
-      throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a return to repair or base sync uses --recover --reason "<observed evidence>"; any other recovery adds --authorization-evidence "<the user's instruction>"`);
-    }
-    const evidence = String(authorizationEvidence).trim();
-    const progress = readProgressV2(status.progressFile);
-    if (status.input.mode === 'lean' ? to.startsWith('HOTFIX_') : !/^(?:HOTFIX_|HUMAN_INTERVENTION$|COMPLETE$)/.test(to)) {
-      throw new Error(`[cc-nexs] ${to} is not a ${status.input.mode} state`);
-    }
-    if (!evidence) {
-      const refusal = selfRecoveryRefusal(status, progress, from, to);
-      if (refusal) throw new Error(`[cc-nexs] ${refusal}`);
-      if (!String(reason).trim()) throw new Error('[cc-nexs] a recovery to a repair or sync state requires --reason with the observed evidence');
-    }
-    appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: {
-      from, to, candidate: progress.local_verification?.candidate_fingerprint || null,
-      ...(evidence ? { authorization_evidence: evidence } : { orchestrator_reason: String(reason).trim() }),
-    } });
+  // A recovered repair belongs to the Developer until the candidate changes.
+  if (from === status.input.state && status.input.workflow.repair_pending && to !== 'HUMAN_INTERVENTION' && !String(authorizationEvidence).trim()) {
+    throw new Error('[cc-nexs] the recovered repair has not changed the candidate yet; commit the repair before moving on');
   }
-  transitionState(markdown, { from, to, reason });
+  const recovering = status.input.state === from && (recover || !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, hasBaseline: status.input.workflow.review.has_baseline, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried }));
+  if (recovering && !recover) {
+    throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a return to repair or base sync uses --recover --reason "<observed evidence>"; any other recovery adds --authorization-evidence "<the user's instruction>"`);
+  }
+  // A recovery holds the test release lock, so a deployment cannot start between
+  // its checks and the move.
+  let unlock = () => {};
+  if (recovering) {
+    try { unlock = acquireTestReleaseLock(status.progressFile); }
+    catch { throw new Error('[cc-nexs] a test release is running for this task; resume it before recovering'); }
+  }
+  try {
+    if (recovering) {
+      const evidence = String(authorizationEvidence).trim();
+      const progress = readProgressV2(status.progressFile);
+      if (progress.revision !== status.revision || progress.state !== from) throw new Error('[cc-nexs] the task changed while recovering; resume with next');
+      const hotfixState = /(?:^|_)HOTFIX_/.test(to);
+      if (status.input.mode === 'lean' ? hotfixState : !(hotfixState || ['INIT', 'HUMAN_INTERVENTION', 'COMPLETE'].includes(to))) {
+        throw new Error(`[cc-nexs] ${to} is not a ${status.input.mode} state`);
+      }
+      if (!evidence) {
+        const refusal = selfRecoveryRefusal(status, progress, from, to);
+        if (refusal) throw new Error(`[cc-nexs] ${refusal}`);
+        if (!String(reason).trim()) throw new Error('[cc-nexs] a recovery to a repair or sync state requires --reason with the observed evidence');
+      }
+      appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: {
+        from, to, candidate: progress.local_verification?.candidate_fingerprint || null,
+        ...(evidence ? { authorization_evidence: evidence } : { orchestrator_reason: String(reason).trim() }),
+      } });
+    }
+    transitionState(markdown, { from, to, reason });
+  } finally { unlock(); }
   const progress = readProgressV2(status.progressFile);
   return {
     kind: 'feature-advance',
