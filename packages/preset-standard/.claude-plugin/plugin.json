@@ -1,6 +1,6 @@
 {
   "name": "cc-nexs",
-  "version": "0.21.5",
+  "version": "0.21.6",
   "description": "Lean and Hotfix delivery with scoped worktrees, risk-based review, independent test acceptance and approved base integration.",
   "author": {
     "name": "cc-nexs"

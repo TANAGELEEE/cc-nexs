@@ -4,6 +4,15 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.6] - 2026-12-19
+
+### Changed
+
+- A task stops for the user only at Gateway A, Gateway B, or an outside blocker: a sign-in only the user holds (GitLab, a deployment configuration platform, an external site's account), a test deployment that fails for a reason the candidate did not cause, or an unavailable test environment.
+- Repeated blocked closures, Gateway B delta Reviews, test failures and Hotfix delta Reviews or change requests return to repair instead of stopping at the `review_revision`, `fix_per_bug` or one-delta circuit breakers. The thresholds stay in the configuration but no longer stop a task. A P3 boundary breach still stops.
+- The Orchestrator may return a stuck candidate to a repair or base sync state with `advance --recover --reason "<observed evidence>"`, for example a test deployment the candidate broke. Other recoveries still need `--authorization-evidence` from the user.
+- Verifiers register test-environment accounts and make the paid test calls the checks need without asking, whether or not the plan listed them.
+
 ## [0.21.5] - 2026-12-19
 
 ### Changed
