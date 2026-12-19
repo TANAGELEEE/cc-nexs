@@ -148,7 +148,7 @@ Hotfix creates `hotfix/<key>` and `.worktrees/<key>/<repo>/` from latest configu
 
 Bind intended paths, required P0/P1 AC/rollback fields, actual local commands and TV rows for the affected user journey. Use the configured driver or direct structured results from those commands. P0/P1 require independent Review before test; P2/P3 are gated by test verification. Exact-candidate test delivery and independent verification precede Gateway B and base integration. Explicit user authorization may use the same gateway's `--test-exception` only after real deployment is blocked on verification capability, with passed exact local/Review evidence, environment evidence, and rollback proof. Preserve the test gap; do not infer production deployment authorization.
 
-Existing delta/circuit limits remain. `revise-hotfix` records an already-authorized same-fault scope/severity revision on the original key/branch, preserving history and invalidating current evidence. `--promote-lean` creates `<BUGstem>.lean/` beside the original BUG and returns to Gateway A for contract/schema/permission expansion, without a new number.
+Blocked delta Reviews and failed tests return to repair. `revise-hotfix` records an already-authorized same-fault scope/severity revision on the original key/branch, preserving history and invalidating current evidence. `--promote-lean` creates `<BUGstem>.lean/` beside the original BUG and returns to Gateway A for contract/schema/permission expansion, without a new number.
 
 ## Security boundary
 

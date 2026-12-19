@@ -58,7 +58,7 @@ Codex plugins expose reusable workflows through skills. During build, every `com
 
 Every generated mirror has `agents/openai.yaml` with `policy.allow_implicit_invocation: false`. Codex therefore omits it from the default model context and runs it only when the user selects or names the `$cc-nexs-*` skill. The original slash-style text remains as a compatibility hint, but it is not a native Codex slash command and must never be executed as a shell path:
 
-This policy controls workflow entry only. After `$cc-nexs-run` is explicitly invoked, the orchestrator continues across internal stages until an existing human gate, release/verification block, circuit breaker, or genuine tool failure stops it.
+This policy controls workflow entry only. After `$cc-nexs-run` is explicitly invoked, the orchestrator continues across internal stages until Gateway A or B, an outside blocker, or genuine tool failure stops it.
 
 ```text
 $cc-nexs-init "添加 /api/health 健康检查接口"
@@ -142,7 +142,7 @@ Lean defaults to `auto_if_ready`; `--no-auto-test-release` explicitly opts out o
 - Deliver the exact candidate to test, verify it independently, then obtain Gateway B approval before integrating that candidate to configured bases.
 - If actual test deployment succeeded but verification requires unavailable environment capability, explicit user authorization may use `approve-release --test-exception` with exact local/Review, environment, and rollback evidence. Preserve `manual_required`; this authorizes base integration only, not production deployment.
 
-The existing delta/circuit limits remain. For an already-authorized revision of the same fault, `revise-hotfix` records the reason and authorization, rebinds in the existing key/branch, invalidates current evidence, and preserves history. Contract/schema/permission expansion uses `--promote-lean` to create `<BUGstem>.lean/` beside the BUG and return to Lean planning/Gateway A without a new reservation. Legacy `hotfix.md` tasks retain their compatibility path. Reviewer may use another model or the same model at higher effort; independent native-agent context is mandatory.
+Blocked delta Reviews and failed tests return to repair. For an already-authorized revision of the same fault, `revise-hotfix` records the reason and authorization, rebinds in the existing key/branch, invalidates current evidence, and preserves history. Contract/schema/permission expansion uses `--promote-lean` to create `<BUGstem>.lean/` beside the BUG and return to Lean planning/Gateway A without a new reservation. Legacy `hotfix.md` tasks retain their compatibility path. Reviewer may use another model or the same model at higher effort; independent native-agent context is mandatory.
 
 ## Hooks
 

@@ -93,7 +93,7 @@ scope bind -> implement -> local verify -> independent Review (P0/P1)
 -> exact candidate -> test -> independent black-box verify
 -> HOTFIX_RELEASE_PENDING_HUMAN -> exact candidate -> base
 ```
-The binding scope must include `intended_paths`, local commands and TV rows for the affected user journey. P0/P1 must also include the affected ACs, the rollback owner, and the rollback steps. When no driver is available, real structured evidence from the bound commands may be registered; an environment-only check may be deferred to test, which must close it. P0/P1 are Reviewed before test; P2/P3 are gated by test verification. Keep the existing single delta and failure circuit breaker; do not add fixed rounds.
+The binding scope must include `intended_paths`, local commands and TV rows for the affected user journey. P0/P1 must also include the affected ACs, the rollback owner, and the rollback steps. When no driver is available, real structured evidence from the bound commands may be registered; an environment-only check may be deferred to test, which must close it. P0/P1 are Reviewed before test; P2/P3 are gated by test verification. Blocked delta Reviews and failed tests return to repair; do not add fixed rounds.
 
 For an authorized path/tier revision of the same failure, use `revise-hotfix` to rebind on the original key/branch, preserving history and invalidating the current evidence. For genuine contract/schema/permission extensions, use `--promote-lean` to create `<BUGstem>.lean/` next to the BUG, migrate the state, and return to Gateway A without taking a new number. Gateway B evidence comments only supplement documentation; implementation comments require re-verification; merging base from test is forbidden.
 
@@ -109,7 +109,7 @@ For single verification supply `record-test-verification <id> --attempt <attempt
 
 For product failures use `--blocked` and report every check. A `not_run` row specifies the reason and either `blocked_by` or `required_input`. On repair, verify the failing paths, dependent checks, smoke and the affected behavior again. Only unaffected prior passes qualify for `carried` with `from_attempt` and `reason`. Use `waived` only with `authorization_evidence`.
 
-If user input is necessary after deployment, preserve the attempt with `--manual-required --evidence-json '{"type":"human_input_required","check":"TV-001","reason":"test login expired","attempted":"reused the signed-in session","required_input":"restore the test login","resume_action":"repeat the SDK journey on the same revision"}'`. Resume that attempt. A real product failure still needs repair.
+If user input is necessary after deployment, preserve the attempt with `--manual-required --evidence-json '{"type":"human_input_required","cause":"user_sign_in","check":"TV-001","reason":"test login expired","attempted":"reused the signed-in session","required_input":"restore the test login","resume_action":"repeat the SDK journey on the same revision"}'`. Resume that attempt. A real product failure still needs repair.
 
 ## Gates and Stop Conditions
 
@@ -119,9 +119,9 @@ If user input is necessary after deployment, preserve the attempt with `--manual
 - Hotfix Gateway B: approves merging the exact test-verified candidate into base.
 - `TEST_RELEASE_BLOCKED`: test merge/push/driver failure.
 - `TEST_DEPLOYED_NEEDS_MANUAL_VERIFY`: the driver is deployed but automated environment verification cannot be completed.
-- Circuit breaker: review/fix reaches the threshold.
+- Outside blockers: a sign-in only the user holds, an unavailable test environment or verification tool, an action the standing test authorization excludes, or a pre-existing defect. Each `human_input_required` record names that `cause`; the controller refuses any other.
 
-The circuit-breaker count is the number of consecutive failures in the current loop: it resets to zero after the corresponding review PASS, and a BUG's fix count is cleared after post-deployment verification returns VERIFIED. The state machine checks the circuit breaker only in the corresponding failure/retry state; a high historical count will not hijack TEST_RELEASE, other stages, or COMPLETE.
+Repeated review and test failures do not stop the task: each returns to repair. The `review_revision` and `fix_per_bug` counters are still recorded for later analysis.
 
 A Gate only pauses cc-nexs role dispatch; it does not install a global tool lock.
 
