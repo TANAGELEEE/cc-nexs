@@ -10,6 +10,7 @@ import {
   candidateFingerprint,
   createProgressV2,
   readProgressV2,
+  recordLocalVerification,
   recordTestIntegration,
   writeProgressV2,
 } from './progress-v2.mjs';
@@ -413,7 +414,11 @@ test('test release integrates candidates, invokes structured driver, records evi
   }
 });
 
-for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-amendment', 'conflict-invalidated', 'conflict-superseded', 'conflict-target-advanced', 'receipt-error']) test(`resume recovers the same attempt: ${scenario}`, () => {
+for (const scenario of [
+  'running', 'wait', 'failed', 'conflict', 'conflict-amendment', 'conflict-invalidated', 'conflict-superseded',
+  'conflict-target-advanced', 'receipt-error', 'legacy-local-failure', 'interrupted-add', 'interrupted-merge',
+  'interrupted-dirty', 'interrupted-conflict', 'interrupted-conflict-commit', 'interrupted-conflict-record', 'interrupted-conflict-outcome',
+]) test(`resume recovers the same attempt: ${scenario}`, () => {
   const root = mkdtempSync(join(tmpdir(), 'cc-nexs-release-resume-running-'));
   const origin = join(root, 'origin.git');
   const code = join(root, 'code');
@@ -497,6 +502,101 @@ for (const scenario of ['running', 'wait', 'failed', 'conflict', 'conflict-amend
   writeProgressV2(progressFile, progress);
 
   try {
+    const options = { cwd: root, featureId: '06', progressPath: progressFile };
+    const resume = () => runTestRelease({ ...options, resume: true });
+    if (scenario.startsWith('interrupted-')) {
+      const { attempt } = beginTestRelease(progressFile, { source });
+      const worktree = join(root, '.cc-nexs', 'runtime', 'test-conflicts', '06', attempt.id, 'code');
+      const conflict = scenario.startsWith('interrupted-conflict');
+      if (conflict) {
+        writeFileSync(join(code, 'feature.txt'), 'test-only version\n');
+        git(code, ['add', 'feature.txt']); git(code, ['commit', '-m', 'test conflict']); git(code, ['push', 'origin', 'test']);
+      }
+      const targetBefore = git(code, ['rev-parse', 'origin/test']);
+      git(code, ['worktree', 'add', '--detach', worktree, targetBefore]);
+      const merge = () => git(worktree, ['merge', '--no-ff', '--no-edit', sourceCommit]);
+      if (scenario === 'interrupted-dirty') {
+        writeFileSync(join(worktree, 'user.txt'), 'keep this file\n');
+        assert.throws(resume, /cannot safely resume/);
+        assert.equal(readFileSync(join(worktree, 'user.txt'), 'utf8'), 'keep this file\n');
+        assert.equal(git(origin, ['rev-parse', 'test']), targetBefore);
+        return;
+      }
+      if (scenario === 'interrupted-merge') merge();
+      const interruptedHead = git(worktree, ['rev-parse', 'HEAD']);
+      if (conflict) {
+        assert.throws(merge);
+        const resolve = () => {
+          writeFileSync(join(worktree, 'feature.txt'), 'resolved\n');
+          git(worktree, ['add', 'feature.txt']);
+        };
+        if (scenario === 'interrupted-conflict-commit') {
+          resolve();
+          git(worktree, ['commit', '--no-edit']);
+        } else if (scenario !== 'interrupted-conflict') {
+          recordTestIntegration(progressFile, {
+            attemptId: attempt.id, repository: 'code', sourceCommit, targetBranch: 'test', targetBefore,
+            integrationCommit: null, status: 'conflicts', conflicts: ['feature.txt'], worktree,
+          });
+          assert.throws(() => completeTestRelease(progressFile, {
+            attemptId: attempt.id, status: 'succeeded', pipeline: { id: 'p' }, deployment: { environment: 'test' },
+            environmentRevision: { code: null },
+          }), /does not match/);
+        }
+        if (scenario === 'interrupted-conflict-outcome') {
+          completeTestRelease(progressFile, { attemptId: attempt.id, status: 'merge_conflict' });
+        }
+        const handoff = resume();
+        assert.equal(handoff.status, 'conflicts');
+        assert.deepEqual(handoff.conflicts, ['feature.txt']);
+        assert.equal(handoff.worktree, worktree);
+        assert.equal(readProgressV2(progressFile).state, 'TEST_MERGE_CONFLICT');
+        assert.equal(git(origin, ['rev-parse', 'test']), targetBefore);
+        assert.equal(existsSync(join(root, 'recovery-driver.log')), false);
+        if (scenario !== 'interrupted-conflict-commit') resolve();
+        resolveTestConflict(options);
+      }
+      const resumed = resume();
+      assert.equal(resumed.attempt.id, attempt.id);
+      assert.equal(resumed.attempt.status, 'succeeded');
+      if (scenario === 'interrupted-merge') assert.equal(resumed.attempt.integrations.code.integrationCommit, interruptedHead);
+      assert.equal(resumed.attempt.integrations.code.integrationCommit, git(origin, ['rev-parse', 'test']));
+      assert.equal(git(origin, ['show', 'test:feature.txt']), conflict ? 'resolved' : 'feature');
+      assert.equal(existsSync(worktree), false);
+      const requests = readFileSync(join(root, 'recovery-driver.log'), 'utf8').trim().split('\n').map(JSON.parse);
+      assert.deepEqual(requests.map(request => request.operation), ['release_test']);
+      return;
+    }
+    if (scenario === 'legacy-local-failure') {
+      const configFile = join(root, 'cc-nexs.config.json');
+      writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), review: { policy: 'always' } }));
+      progress.runtime.version = '0.21.7';
+      Object.assign(progress.review, { status: 'passed', candidate_fingerprint: candidateFingerprint(source) });
+      writeProgressV2(progressFile, progress);
+      writeFileSync(join(reqDir, 'progress.md'), '## 当前状态\n\n```yaml\ncurrent_state: TEST_RELEASE\nupdated_at: null\n```\n\n## 历史轨迹\n\n- (尚无)\n');
+      writeFileSync(join(root, 'pending-once'), '');
+      const pending = runTestRelease(options);
+      // Before v0.21.8 this cleared Review while the exact deployment was pending.
+      recordLocalVerification(progressFile, {
+        source, context: 'test', status: 'failed',
+        evidence: [{ check: 'regression', result: 'failed', command: 'node --test regression.test.mjs', exit_code: 1, proof: 'regression failed' }],
+      });
+      assert.throws(() => runTestRelease({ ...options, retry: true }), /local verification/);
+      const next = () => runCcNexsCommand(['next', '06', '--progress', progressFile], { cwd: root }).next;
+      assert.equal(next().action, 'poll_test_release');
+      const receipt = resume();
+      assert.equal(receipt.attempt.id, pending.attempt.id);
+      assert.equal(receipt.attempt.status, 'succeeded');
+      const requests = readFileSync(join(root, 'recovery-driver.log'), 'utf8').trim().split('\n').map(JSON.parse);
+      assert.deepEqual(requests.map(request => request.operation), ['release_test', 'release_test_status']);
+      assert.throws(resume, /local verification/);
+      assert.equal(next().next, 'TEST_FIXING');
+      const repaired = readProgressV2(progressFile);
+      assert.equal(repaired.state, 'LOCAL_REVERIFY_FAILED');
+      assert.equal(repaired.local_verification.status, 'failed');
+      assert.equal(repaired.review.status, 'idle');
+      return;
+    }
     if (scenario === 'receipt-error') {
       const driverFile = join(root, 'recovery-driver.mjs');
       const validDriver = readFileSync(driverFile, 'utf8');
@@ -717,6 +817,10 @@ test('test release driver fails closed on invalid output, process failure, timeo
       attempt: 'test-release-1', environment: 'test',
       integrations: { api: { integrationCommit: 'merge-expected' } },
     };
+    assert.throws(runWithPayload(
+      "console.log(JSON.stringify({status:'succeeded',pipeline:{id:'p'},deployment:{environment:'test'},environment_revision:{api:null}}));",
+      { ...mismatchedPayload, integrations: { api: { integrationCommit: null } } },
+    ), /missing test integration/);
     const mismatchedDriver = join(root, 'driver-mismatched.mjs');
     writeFileSync(mismatchedDriver, "console.log(JSON.stringify({status:'succeeded',pipeline:{id:'p'},deployment:{id:'d',environment:'test'},environment_revision:{api:'merge-old'}}));\n");
     assert.throws(() => invokeTestReleaseDriver({

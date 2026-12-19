@@ -109,13 +109,13 @@ For single verification supply `record-test-verification <id> --attempt <attempt
 
 For product failures use `--blocked` and report every check. A `not_run` row specifies the reason and either `blocked_by` or `required_input`. On repair, verify the failing paths, dependent checks, smoke and the affected behavior again. Only unaffected prior passes qualify for `carried` with `from_attempt` and `reason`. Use `waived` only with `authorization_evidence`.
 
-If user input is necessary after deployment, preserve the attempt with `--manual-required --evidence-json '{"type":"human_input_required","cause":"user_sign_in","check":"TV-001","reason":"test login expired","attempted":"reused the signed-in session","required_input":"restore the test login","resume_action":"repeat the SDK journey on the same revision"}'`. Resume that attempt. A real product failure still needs repair.
+If user input is necessary after deployment, preserve the attempt with `--manual-required --evidence-json '{"type":"human_input_required","cause":"user_sign_in","requested_action":"sign_in","check":"TV-001","reason":"test login expired","attempted":"reused the signed-in session","required_input":"restore the test login","resume_action":"repeat the SDK journey on the same revision"}'`. Set `requested_action` to `sign_in` for `user_sign_in` or `restore_service` for `environment_unavailable`. Put the user’s action in `required_input` and your follow-up work in `resume_action`. Send all outstanding requests together. Each request needs its own cause, even when multiple panel members need different inputs for the same check. Resume the same deployment. A real product failure still needs repair.
 
 ## Gates and Stop Conditions
 
 - Lean Gateway A: approves requirements and plan scope.
 - Lean Gateway B: approves the exact fingerprint that has been locally verified, reviewed when required and accepted in test.
-- Lean Gateway B change request: `evidence` does not change the candidate; `implementation` goes through a bounded delta; `scope` returns to Gateway A.
+- Lean Gateway B change request: `evidence` does not change the candidate; `implementation` requires a delta Review and repair of any further blocking findings; `scope` returns to Gateway A.
 - Hotfix Gateway B: approves merging the exact test-verified candidate into base.
 - `TEST_RELEASE_BLOCKED`: test merge/push/driver failure.
 - `TEST_DEPLOYED_NEEDS_MANUAL_VERIFY`: the driver is deployed but automated environment verification cannot be completed.

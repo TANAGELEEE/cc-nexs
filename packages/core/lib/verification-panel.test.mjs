@@ -50,6 +50,28 @@ test('a manual panel cannot drop evidence requirements for a claimed pre-existin
   assert.throws(() => assertVerificationBlocker(panel.status, panel.evidence), /pre_existing_defect requires/);
 });
 
+test('each outstanding request on the same check is validated regardless of Verifier order', () => {
+  const v1 = verifier('v1', [notRun('TV-001', { cause: 'outside_authorization', attempted: 'used test card', required_input: 'authorize a payment', resume_action: 'pay' })]);
+  const v2 = verifier('v2', [notRun('TV-001', { cause: 'environment_unavailable', attempted: 'HTTP 503', required_input: 'restore test site', resume_action: 'retry' })]);
+  for (const order of [[v1, v2], [v2, v1]]) {
+    const panel = mergeVerifierResults(order);
+    const validate = merged => assertVerificationBlocker(merged.status, merged.evidence, merged.rows.map(row => row.decision));
+    assert.doesNotThrow(() => validate(panel));
+    assert.deepEqual(panel.evidence.filter(row => row.type === 'human_input_required').map(row => row.required_input),
+      ['authorize a payment', 'restore test site']);
+    const invalid = structuredClone(order);
+    const request = invalid.find(member => member.verifier === 'v2').checks[0];
+    delete request.cause;
+    assert.throws(() => validate(mergeVerifierResults(invalid)), /needs cause/);
+    request.cause = 'user_sign_in';
+    request.required_input = 'add credits';
+    assert.throws(() => validate(mergeVerifierResults(invalid)), /prepare them/);
+  }
+  const passed = mergeVerifierResults([v1, verifier('v2', [pass('TV-001')])]);
+  assert.equal(passed.status, 'passed');
+  assert.ok(!passed.evidence.some(row => row.type === 'human_input_required'));
+});
+
 test('the panel result must come from exactly the configured Verifiers and cover every check', () => {
   const panel = resolveVerifyPanel({ panel: { claude: [{ id: 'v1' }, { id: 'v2', profile: 'acceptance' }] } }, 'claude');
   assert.deepEqual(panel.map((item) => item.id), ['v1', 'v2']);

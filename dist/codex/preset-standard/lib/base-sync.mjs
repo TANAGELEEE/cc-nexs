@@ -18,7 +18,7 @@ const git = (cwd, args, env = process.env) => execFileSync('git', ['-C', cwd, ..
 // are staged; the upstream changes the merge already staged are preserved.
 export function finishBaseSync({ cwd = process.cwd(), featureId, progressPath = null, paths = [] } = {}) {
   const context = resolveCandidateContext({ cwd, featureId, progressPath, includeDocs: false });
-  const unlock = acquireTestReleaseLock(context.progressFile);
+  const unlock = acquireTestReleaseLock(context.progressFile, { allowStaleRecovery: true });
   try {
     const progress = readProgressV2(context.progressFile);
     const expectedState = progress.mode === 'hotfix' ? 'HOTFIX_FIXING' : 'IMPLEMENTING';
@@ -104,7 +104,7 @@ function parseExtraPaths(paths, repositories) {
 
 export function syncReleaseBase(options) {
   const context = resolveCandidateContext(options);
-  const unlock = acquireTestReleaseLock(context.progressFile);
+  const unlock = acquireTestReleaseLock(context.progressFile, { allowStaleRecovery: true });
   try {
     const progress = readProgressV2(context.progressFile);
     if (!['BASE_CHANGED', 'HOTFIX_BASE_CHANGED'].includes(progress.state)) throw new Error('sync-base requires BASE_CHANGED');

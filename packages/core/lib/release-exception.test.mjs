@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { candidateFingerprint, createProgressV2 } from './progress-v2.mjs';
 import { createReleaseExceptionBinding, assertReleaseExceptionCurrent } from './release-exception.mjs';
+import { mergeVerifierResults } from './verification-panel.mjs';
 
 const authorization = {
   authorizationEvidence: 'User message 42: merge this candidate and perform formal acceptance after deployment',
@@ -94,4 +95,47 @@ test('an exception for checks the standing authorization excluded is recorded as
   assert.equal(createReleaseExceptionBinding(progress, authorization).kind, 'test_authorization_gap');
   progress.delivery.test.attempts[0].verification.evidence = [blocker, { ...blocker, check: 'TV-003', cause: 'environment_unavailable' }];
   assert.equal(createReleaseExceptionBinding(progress, authorization).kind, 'test_environment_unavailable');
+});
+
+test('a mixed panel exception remains mixed in either submission order', () => {
+  const progress = fixture('lean');
+  const vote = (verifier, cause, required_input) => ({ verifier, model: 'test',
+    checks: [{ check: 'TV-001', result: 'not_run', cause, reason: 'cannot proceed', attempted: 'tried checkout', required_input, resume_action: 'retry checkout' }],
+  });
+  const gap = vote('v1', 'outside_authorization', 'authorize a real payment');
+  const outage = vote('v2', 'environment_unavailable', 'restore the test site');
+  for (const votes of [[gap, outage], [outage, gap]]) {
+    progress.delivery.test.attempts[0].verification.evidence = mergeVerifierResults(votes).evidence;
+    assert.equal(createReleaseExceptionBinding(progress, authorization).kind, 'test_environment_unavailable');
+  }
+});
+
+test('v0.21.7 approvals of a pure authorization gap survive an upgrade with all evidence still bound', () => {
+  for (const mode of ['lean', 'hotfix']) {
+    const progress = fixture(mode);
+    const attempt = progress.delivery.test.attempts[0];
+    attempt.verification.evidence = [{ type: 'human_input_required', cause: 'outside_authorization', check: 'TV-002', required_input: 'approve a real payment' }];
+    const binding = {
+      source: attempt.source, candidate_fingerprint: attempt.fingerprint,
+      [mode === 'lean' ? 'plan_binding' : 'hotfix_scope_binding']: 'scope',
+      test_attempt: attempt.id, environment_revision: attempt.environment_revision,
+      test_exception: { ...createReleaseExceptionBinding(progress, authorization), kind: 'test_environment_unavailable' },
+    };
+    const original = structuredClone(binding);
+    assert.doesNotThrow(() => assertReleaseExceptionCurrent(progress, binding));
+    assert.deepEqual(binding, original);
+    for (const change of [
+      p => { p.delivery.test.attempts[0].verification.evidence[0].required_input = 'different request'; },
+      p => { p.delivery.test.attempts[0].verification.evidence[0].cause = 'environment_unavailable'; },
+      p => { p.local_verification.attempts[0].id = 'other'; },
+      p => { p.delivery.test.attempts[0].id = 'other'; },
+    ]) {
+      const changed = structuredClone(progress);
+      change(changed);
+      assert.throws(() => assertReleaseExceptionCurrent(changed, binding), /evidence changed/);
+    }
+    attempt.verification.evidence[0].cause = 'environment_unavailable';
+    binding.test_exception = { ...createReleaseExceptionBinding(progress, authorization), kind: 'test_authorization_gap' };
+    assert.throws(() => assertReleaseExceptionCurrent(progress, binding), /evidence changed/);
+  }
 });

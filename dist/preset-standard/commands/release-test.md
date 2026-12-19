@@ -41,7 +41,9 @@ For CI/CD systems triggered by the test push, the driver should return promptly:
 {"status":"pending","pipeline":{"id":"123","url":"https://ci.example/123"}}
 ```
 
-The controller persists `delivery.test.status=deploying`. The Orchestrator continues on the same attempt with `--resume --wait`. `examples/drivers/gitlab-test-release-driver.mjs` is a reference GitLab driver that reads pipelines through the API, so no browser is needed to observe CI. Where API tokens are not allowed, run it with `--receipts .cc-nexs/runtime/tasks`: it returns `awaiting_receipt` with the exact `record-receipt` command, and the Orchestrator records what the signed-in GitLab pipeline or operations publication page shows. The controller still proves the recorded revision contains the integration. Resume without another merge or trigger:
+If an integration is interrupted in `running`, resume the same attempt. The controller checks the recorded integrations and continues any unfinished work. Keep the task in its test release state until the attempt settles, including during an authorized recovery.
+
+For a pending pipeline the controller persists `delivery.test.status=deploying`. The Orchestrator continues on the same attempt with `--resume --wait`. `examples/drivers/gitlab-test-release-driver.mjs` is a reference GitLab driver that reads pipelines through the API, so no browser is needed to observe CI. Where API tokens are not allowed, run it with `--receipts .cc-nexs/runtime/tasks`: it returns `awaiting_receipt` with the exact `record-receipt` command, and the Orchestrator records what the signed-in GitLab pipeline or operations publication page shows. The controller still proves the recorded revision contains the integration. Resume without another merge or trigger:
 
 ```text
 node <plugin-root>/lib/cc-nexs-cli.mjs release-test <feature-id> --resume --wait

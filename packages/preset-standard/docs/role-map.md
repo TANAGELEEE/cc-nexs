@@ -18,12 +18,12 @@ cc-nexs selects one of two role sets based on `config.json.mode`:
 
 The plan review happens before Gateway A for high/critical plans: the Plan Reviewer fact-checks the plan against the requirements and the code, and blocks only P0/P1 issues it can cite. A blocked plan gets one Planner revision and one re-review; findings still open after that go to Gateway A for the human to decide. A low/medium plan records a skipped review and the human reviews it at Gateway A; with `--from`, the user wrote the plan and the Planner only normalizes it. Each criterion needs a task and an LV or TV check. The whole plan must include local and deployed checks.
 
-When required, Lean's consolidated code Review examines the accumulated diff of all repos, the approval boundary, local evidence, and risks, and lists all P0/P1 at once. After fixes the Review carries to the repaired candidate when every blocking finding has a passing check of its id and no sensitive path changed; otherwise there is at most one delta closure; if blocked again, the case is escalated to a human rather than consuming more tokens. P2/P3 are recorded but do not block.
+When required, Lean's consolidated code Review examines the accumulated diff of all repos, the approval boundary, local evidence, and risks, and lists all P0/P1 at once. After fixes the Review carries to the repaired candidate when every blocking finding has a passing check of its id and no sensitive path changed. Otherwise the Reviewer checks the delta. Return each blocked delta to the Developer for repair. P2/P3 are recorded but do not block.
 
 ## Hotfix mini-Lean Roles
 
 - Hotfix Developer: implements the bound scope only in an independent latest-base worktree; does not touch Git/test/base.
-- Hotfix Reviewer: isolated from implementation, performs one consolidated Review; at most one delta after fixes.
+- Hotfix Reviewer: works independently of implementation, performs the consolidated Review and checks each required delta. The controller returns blocked deltas to the Developer.
 - Hotfix Verifier: performs black-box repro/regression/smoke on a new environment revision in test; does not read source code.
 
 The Reviewer may use a different model, or the same model with higher effort/thinking; what is mandatory is an independent session. All levels require local verification, deployed acceptance and Gateway B. P0/P1 require Review. P2/P3 require it under `review.policy: always`. A small diff alone cannot prove a non-behavioral P3 change. The BUG path is provided by progress.hotfix_document, and legacy tasks retain hotfix.md; roles must not modify local machine state.

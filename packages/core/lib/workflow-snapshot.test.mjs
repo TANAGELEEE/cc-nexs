@@ -94,12 +94,18 @@ test('manual verification hint lists every recorded human blocker at once', () =
   const blocker = (check, input) => ({ type: 'human_input_required', cause: 'user_sign_in', check, reason: 'r', attempted: 'a', required_input: input, resume_action: `rerun ${check}` });
   const current = fixture((progress) => {
     progress.state = 'TEST_DEPLOYED_NEEDS_MANUAL_VERIFY';
-    progress.delivery.test.attempts = [{ id: 'a', verification: { result: 'manual_required', evidence: [blocker('TV-001', 'grant role'), blocker('TV-002', 'restore the GitLab login')] } }];
+    progress.delivery.test.attempts = [{ id: 'a', verification: { result: 'manual_required', evidence: [
+      blocker('TV-001', 'sign in to the dashboard'),
+      blocker('TV-001', 'sign in to GitLab'),
+      blocker('TV-001', 'sign in to the dashboard'),
+      blocker('TV-002', 'restore the GitLab login'),
+    ] } }];
   });
   try {
     withPluginRoot(current.root, () => {
       const { hint } = featureStatus({ cwd: current.root, featureId: '51' });
-      assert.match(hint, /TV-001: grant role — rerun TV-001/);
+      assert.equal(hint.match(/TV-001: sign in to the dashboard — rerun TV-001/g)?.length, 1);
+      assert.match(hint, /TV-001: sign in to GitLab — rerun TV-001/);
       assert.match(hint, /TV-002: restore the GitLab login — rerun TV-002/);
     });
   } finally { rmSync(current.root, { recursive: true, force: true }); }
@@ -188,6 +194,40 @@ test('the Orchestrator returns a stuck candidate in test to repair on observed e
     const unreviewed = make('TEST_RELEASE_BLOCKED', { reviewed: false });
     assert.throws(() => advance(unreviewed, '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover', '--reason', 'deploy failed'), /no full Review/);
   } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }
+});
+
+test('in-flight releases stay with their receipt controller even when recovery is authorized', t => {
+  for (const mode of ['lean', 'hotfix']) {
+    const prefix = mode === 'lean' ? '' : 'HOTFIX_';
+    const release = prefix + 'TEST_RELEASE';
+    const verifying = prefix + 'TEST_VERIFYING';
+    const repair = mode === 'lean' ? 'TEST_FIXING' : 'HOTFIX_FIXING';
+    const authorized = ['--recover', '--authorization-evidence', 'user: recover'];
+    for (const status of ['running', 'deploying', 'awaiting_receipt']) {
+      const current = fixture(progress => {
+        progress.mode = mode;
+        progress.state = release;
+        progress.delivery.test.status = status;
+      });
+      t.after(() => rmSync(current.root, { recursive: true, force: true }));
+      withPluginRoot(current.root, () => {
+        const move = (from, to, ...args) => runCcNexsCommand(['advance', '51', '--from', from, '--to', to, ...args], { cwd: current.root });
+        assert.throws(() => move(release, verifying), /in flight/);
+        assert.throws(() => move(release, 'HUMAN_INTERVENTION'), /in flight/);
+        assert.throws(() => move(release, repair, ...authorized), /in flight/);
+        const file = join(current.docs, 'progress.json');
+        const stranded = readProgressV2(file);
+        assert.equal(stranded.revision, 0);
+        // v0.21.8 could leave the receipt in the wrong state. Return only to
+        // the original controller without starting a different deployment.
+        stranded.state = verifying;
+        writeProgressV2(file, stranded);
+        assert.throws(() => move(verifying, repair, ...authorized), /in flight/);
+        move(verifying, release, ...authorized);
+        assert.equal(featureStatus({ cwd: current.root, featureId: '51' }).next.action, 'poll_test_release');
+      });
+    }
+  }
 });
 
 test('events no controller writes are reported', () => {

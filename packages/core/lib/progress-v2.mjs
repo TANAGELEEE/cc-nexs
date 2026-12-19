@@ -311,6 +311,7 @@ export function recordTestIntegration(file, {
 // The release controller proves `contains` with Git before recording it; the
 // ledger only accepts that proof for a full commit id.
 export function deploymentContainsIntegration(revision, relation, integrationCommit) {
+  if (!integrationCommit) return false;
   return revision === integrationCommit || (relation === 'contains' && /^[0-9a-f]{40}$/.test(revision || ''));
 }
 
@@ -490,7 +491,7 @@ export function writeProgressV2(file, progress) {
   } finally { releaseLease(); }
 }
 
-function acquireProgressLease(file) {
+export function acquireProgressLease(file) {
   const lease = `${file}.lease`;
   try { mkdirSync(lease); } catch (error) {
     if (error.code !== 'EEXIST') throw error;
@@ -518,6 +519,7 @@ export function appendProgressEvent(file, {
   to = null,
   reason = '',
   data = {},
+  recovery = null,
   expectedRevision = null,
   eventId = randomUUID(),
   timestamp = new Date().toISOString(),
@@ -530,7 +532,20 @@ export function appendProgressEvent(file, {
   if (from !== null && progress.state !== from) {
     throw new Error(`[cc-nexs] state mismatch: expected ${from}, found ${progress.state}`);
   }
+  // A pending receipt has no controller outside its release state. This check
+  // covers explicit handoffs, recoveries and automatic moves in the same write.
+  if (type === 'state.transition' && to !== null && TEST_RELEASE_IN_FLIGHT.includes(progress.delivery?.test?.status)) {
+    // An older controller may already have left the release state. Only an
+    // authorized return to the same mode's receipt controller can repair that.
+    const release = progress.mode === 'hotfix' ? 'HOTFIX_TEST_RELEASE' : 'TEST_RELEASE';
+    if (to !== release || !recovery?.authorization_evidence) {
+      throw new Error('[cc-nexs] a test release is in flight; finish it with release-test --resume before moving on');
+    }
+  }
   if (to === 'COMPLETE' && progress.delivery?.base?.attempts?.length && progress.delivery.base.status !== 'succeeded') throw new Error('[cc-nexs] COMPLETE requires successful base release and cleanup');
+  // Persist the authorization and its state change together. An interrupted
+  // recovery cannot leave an unrelated future transition looking authorized.
+  if (recovery) appendMutationEvent(progress, { type: 'state.recovery_authorized', actor, data: { from, to, ...recovery } });
   if (to !== null) progress.state = to;
   if (to !== null && TEST_RELEASE_INVALIDATION_STATES.has(to)) {
     requireDelivery(progress).test.status = 'idle';

@@ -175,6 +175,16 @@ export function planReviewPolicy(binding, previous) {
   return 'required';
 }
 
+// A completed review belongs to the plan that was given to the Reviewer.
+// Legacy review handoffs may have no hash. They still undergo Gateway A checks.
+export function assertPlanReviewHandoff(progress, binding) {
+  if (!['PLAN_REVIEWING', 'PARSE_PLAN_REVIEW'].includes(progress.state)) return;
+  const handoff = progress.events.findLast(event => event.type === 'state.transition' && event.to === 'PLAN_REVIEWING');
+  if (handoff?.data?.plan_sha256 && handoff.data.plan_sha256 !== binding.combined_sha256) {
+    throw new Error('[cc-nexs] the plan changed during review; return to PLANNING for review of the corrected plan');
+  }
+}
+
 export function planApprovalBinding(reqDir, { requireRiskTier = false, requireDeliveryLane = false } = {}) {
   const requirements = normalized(readFileSync(join(reqDir, 'requirements.md'), 'utf8'));
   const plan = readFileSync(join(reqDir, 'plan.md'), 'utf8');

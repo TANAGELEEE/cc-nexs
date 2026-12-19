@@ -559,6 +559,9 @@ test('S4 · a deployment in flight finishes before a local result or a recovery 
   const failedRow = json({ ...f.localRow(), result: 'failed', exit_code: 1, proof: 'result.txt is stale' });
   assert.throws(() => f.call('verify-local', '--failed', '--evidence-json', failedRow), /test release is in flight/);
   assert.throws(() => f.call('advance', '--from', 'TEST_RELEASE', '--to', 'TEST_FIXING', '--recover', '--reason', 'stale result'), /in flight|running/);
+  assert.throws(() => f.step('TEST_RELEASE', 'TEST_VERIFYING'), /in flight/);
+  assert.throws(() => f.call('advance', '--from', 'TEST_RELEASE', '--to', 'TEST_FIXING', '--recover', '--authorization-evidence', 'user: repair'), /in flight/);
+  assert.equal(f.ledger().events.some(event => event.type === 'state.recovery_authorized'), false);
   assert.equal(f.call('next').next.action, 'poll_test_release');
   writeFileSync(driver, succeeded);
   assert.equal(f.call('release-test', '--resume').attempt.id, attempt.id);
@@ -578,9 +581,58 @@ test('S5 · a recovered repair cannot be advanced past until the candidate chang
   f.deploy();
   f.call('advance', '--from', f.ledger().state, '--to', 'TEST_FIXING', '--recover', '--reason', 'TV-001 shows the stale result');
   assert.throws(() => f.step('TEST_FIXING', 'LOCAL_REVERIFYING'), /has not changed the candidate/);
+  assert.throws(() => f.call('advance', '--from', 'TEST_FIXING', '--to', 'LOCAL_REVERIFYING', '--authorization-evidence', 'user: recheck'), /requires --recover/);
   f.commit('repaired value');
   f.local();
   assert.equal(f.ledger().state, 'TEST_RELEASE');
+});
+
+test('S6 · returning to deployment is not a repair and a failed build can still return to the Developer', t => {
+  const f = fixture(t);
+  f.local();
+  f.step('TEST_RELEASE', 'HUMAN_INTERVENTION');
+  f.call('advance', '--from', 'HUMAN_INTERVENTION', '--to', 'TEST_RELEASE', '--recover', '--authorization-evidence', 'user: resume test deployment');
+  const driver = join(f.cwd, 'fixture.mjs');
+  writeFileSync(driver, read(driver).replace("status:'succeeded'", "status:'failed',reason:'compilation failed'"));
+  f.deploy();
+  const result = f.call('next');
+  assert.equal(result.input.workflow.repair_pending, false);
+  f.step('TEST_RELEASE', result.next.next);
+  f.call('advance', '--from', 'TEST_RELEASE_BLOCKED', '--to', 'TEST_FIXING', '--recover', '--reason', 'compilation failed');
+  assert.equal(f.call('next').next.action, 'fix_test');
+  f.call('advance', '--from', 'TEST_FIXING', '--to', 'LOCAL_REVERIFYING', '--recover', '--authorization-evidence', 'user: recheck after CI correction');
+  assert.equal(f.ledger().events.at(-2).data.authorization_evidence, 'user: recheck after CI correction');
+});
+
+test('S7 · recovery and sync reclaim only a dead local controller lock', t => {
+  const f = fixture(t);
+  f.local();
+  const file = f.call('status').progressFile;
+  const module = new URL('./test-release.mjs', import.meta.url).href;
+  const interrupt = () => execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { acquireTestReleaseLock } from ${json(module)}; acquireTestReleaseLock(${json(file)});`]);
+  interrupt();
+  f.call('advance', '--from', 'TEST_RELEASE', '--to', 'BASE_CHANGED', '--recover', '--reason', 'base moved');
+  interrupt();
+  assert.equal(f.call('sync-base').state, 'LOCAL_VERIFYING');
+});
+
+test('A6 · the Planner can finish a correction while Review is active and a stale result cannot bind the revised plan', t => {
+  const f = fixture(t, { phase: 'planning' });
+  const original = read(f.plan).replace('risk_tier: low', 'risk_tier: high').replace('delivery_lane: fast-track', 'delivery_lane: standard');
+  writeFileSync(f.plan, original);
+  f.step('PLANNING', 'PLAN_REVIEWING');
+  writeFileSync(f.plan, original.replace('| api | result.txt |', '| docs | result.txt |'));
+  const handoff = f.call('next').next;
+  assert.deepEqual([handoff.next, handoff.action], ['PLANNING', 'correct_plan']);
+  writeFileSync(f.plan, original.replace('result.txt | Publish', 'other.txt | Publish'));
+  assert.throws(() => f.call('record-plan-review', '--passed'), /plan changed during review/);
+  assert.equal(f.call('next').next.next, handoff.next);
+  f.step('PLAN_REVIEWING', handoff.next);
+  assert.equal(f.call('next').next.action, 'review_plan');
+  f.step('PLANNING', 'PLAN_REVIEWING');
+  f.call('record-plan-review', '--passed');
+  assert.equal(f.ledger().state, 'PLAN_PENDING_HUMAN');
 });
 
 test('A4 · Skipping a blocked plan cannot turn it into an automatic approval', t => {

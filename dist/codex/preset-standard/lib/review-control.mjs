@@ -5,7 +5,7 @@ import { resolveCandidateContext } from './candidate-context.mjs';
 import { resolveHotfixDocument } from './hotfix-contract.mjs';
 import { transitionMarkdown } from './progress-io.mjs';
 import { releaseScope } from './release-scope.mjs';
-import { planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
+import { assertPlanReviewHandoff, planApprovalBinding, planReviewPolicy } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { assertTestAttemptNotInvalidated, candidateFingerprint, readProgressV2, recordConsolidatedReview, recordPlanReview } from './progress-v2.mjs';
 import { assertGatewayAPlanContract, resolveFeatureProgress } from './approval-command.mjs';
@@ -123,6 +123,7 @@ export function recordLeanPlanReview({ cwd = process.cwd(), featureId, progressP
   const binding = status === 'blocked'
     ? planApprovalBinding(dirname(progressFile), { requireRiskTier: true, requireDeliveryLane: true })
     : assertGatewayAPlanContract({ progressFile, progress });
+  assertPlanReviewHandoff(progress, binding);
   const policy = planReviewPolicy(binding, progress.plan_review);
   const carried = status === 'skipped' && policy === 'carry';
   if (status === 'skipped' && policy === 'required') {

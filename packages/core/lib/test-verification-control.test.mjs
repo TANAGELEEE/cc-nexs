@@ -20,7 +20,33 @@ test('unfinished verification cannot masquerade as a human-input blocker', () =>
   }
   const untyped = { check: 'TV-003', result: 'not_run', reason: 'needs input', required_input: 'restore the external site login' };
   assert.throws(() => assertVerificationBlocker('manual_required', [blocker, untyped]), /record each input request as human_input_required with its cause: TV-003/);
+  assert.throws(() => assertVerificationBlocker('manual_required', [blocker, { ...untyped, check: blocker.check }]), /record each input request/);
   assert.doesNotThrow(() => assertVerificationBlocker('passed', ['real evidence']));
+});
+
+test('a blocker names the user action separately from the affected service and the Verifier’s setup', () => {
+  const request = (cause, required_input, requested_action) => assertVerificationBlocker('manual_required', [{
+    type: 'human_input_required', check: 'TV-007', cause, requested_action, required_input, attempted: 'checked test site',
+    reason: 'test site access required', resume_action: 'retry on the deployed candidate',
+  }]);
+  for (const [cause, action, text] of [
+    ['user_sign_in', 'sign_in', '請登入運維後台，讓驗收員在測試帳號自行補積分'],
+    ['user_sign_in', 'sign_in', 'Sign in to the credits dashboard so I can add test credits'],
+    ['user_sign_in', 'sign_in', '請登入充值後台'],
+    ['environment_unavailable', 'restore_service', '請恢復測試環境的積分服務（連續 503）'],
+    ['environment_unavailable', 'restore_service', '請恢復註冊服務'],
+    ['environment_unavailable', 'restore_service', 'Restore the sign-up form'],
+    ['environment_unavailable', 'restore_service', 'Restore the fixtures API, HTTP 503'],
+  ]) {
+    assert.doesNotThrow(() => request(cause, text));
+    assert.doesNotThrow(() => request(cause, text, action));
+    assert.throws(() => request(cause, text, 'create_account'), /requires requested_action/);
+  }
+  for (const text of ['請幫我建立一個測試帳號', '帮我创建一个测试账号', 'create a new test account', '給測試帳號補積分', 'add 50 credits', 'Sign in and add credits', '請登入並幫我註冊']) {
+    assert.throws(() => request('user_sign_in', text), /prepare them/);
+    assert.throws(() => request('environment_unavailable', text, 'restore_service'), /prepare them/);
+    assert.doesNotThrow(() => request('outside_authorization', text));
+  }
 });
 
 test('verification results persist actionable Lean and Hotfix states rather than TEST_RELEASE', () => {

@@ -33,7 +33,7 @@ Gateway A 綁定需求與計畫。低、中風險可記錄略過計畫審查。�
 
 預設使用一位獨立 Verifier。設定驗收小組時，`verify.strategy: full` 讓每位成員獨立完成全部必要檢查，`complementary` 可依風險分配不同情境，合計仍須涵蓋全部檢查。僅一人發現的失敗須由另一人獨立重跑。修復後重跑失敗、受阻、受影響及基本檢查。範圍和目標相同時，未受影響的結果可附上前次紀錄 ID 和理由後沿用。
 
-程式碼 Review 在上 test 之前執行，且只用在黑箱驗收照不到的地方：`review.policy: risk`（預設）在 high/critical 計劃，或 candidate 改動 migration、基礎設施與 CI 檔案、以 auth、permission、secrets、payment、deploy 命名的目錄或 `review.required_paths` 時才需要；`review.policy: always` 恢復每個需求都 Review。Review 由設定的 review panel 執行：每位 reviewer 拿到同一份 brief（把這次改動弄壞，每個發現都要用實際執行證明），各自用自己的模型並行審查，可以是原生子代理或其他 agent CLI（`codex-cli`、`claude-cli`、`agy-cli`、`dsh-cli`、`pi-cli`）。有 reviewer 回報 P0/P1 時，Judge 逐條復跑其命令，只有確認跑得出來的失敗才阻塞。修復後，每個阻塞 finding 都有同 id 的本地檢查通過、且沒有改動敏感路徑，就沿用原 Review；否則做一次 delta closure。驗收後 base 前進但仍能乾淨合併時，已驗收的 candidate 與證據保持有效；真正衝突時把 base 合進需求分支、本地構建後直接走 MR，不再重新 Review 或重新上 test。Hotfix 同樣適用：P0/P1 上 test 前 Review，P2/P3 以 test 驗收把關。瀏覽器、登入/MFA 與驗收頁面 URL 都只屬於部署後 verification；計劃沒有預授權的能力缺失進入可恢復的 `manual_required`，不回滾 test merge/CI。無法作為一個計劃整體審核與驗收的需求，拆成多個分別批准的 Lean 需求。
+程式碼 Review 在上 test 之前執行，且只用在黑箱驗收照不到的地方：`review.policy: risk`（預設）在 high/critical 計劃，或 candidate 改動 migration、基礎設施與 CI 檔案、以 auth、permission、secrets、payment、deploy 命名的目錄或 `review.required_paths` 時才需要；`review.policy: always` 恢復每個需求都 Review。Review 由設定的 review panel 執行：每位 reviewer 拿到同一份 brief（把這次改動弄壞，每個發現都要用實際執行證明），各自用自己的模型並行審查，可以是原生子代理或其他 agent CLI（`codex-cli`、`claude-cli`、`agy-cli`、`dsh-cli`、`pi-cli`）。有 reviewer 回報 P0/P1 時，Judge 逐條復跑其命令，只有確認跑得出來的失敗才阻塞。修復後，每個阻塞 finding 都有同 id 的本地檢查通過、且沒有改動敏感路徑，就沿用原 Review；否則針對差異做增量評審。評審未通過或測試失敗時，控制器會再次派 Developer 修復。驗收後 base 前進但仍能乾淨合併時，已驗收的 candidate 與證據保持有效；真正衝突時把 base 合進需求分支、本地構建後直接走 MR，不再重新 Review 或重新上 test。Hotfix 同樣適用：P0/P1 上 test 前 Review，P2/P3 以 test 驗收把關。瀏覽器、登入/MFA 與驗收頁面 URL 都只屬於部署後 verification；計劃沒有預授權的能力缺失進入可恢復的 `manual_required`，不回滾 test merge/CI。無法作為一個計劃整體審核與驗收的需求，拆成多個分別批准的 Lean 需求。
 
 review 與驗收 panel 寫在 `cc-nexs.config.yml` 或 `.cc-nexs/overlay.yml`；沒有設定時，由一位原生 reviewer 和一位 Verifier 沿用各自角色的路由：
 
@@ -407,7 +407,7 @@ Hotfix 直接建立 `hotfix/<key>` 和 `.worktrees/<key>/<repo>/`。有關聯需
 
 1. **事件狀態機** —— `progress.json` v2 是帶 revision 的權威事件記錄，`progress.md` 僅作人類可讀檢視
 2. **兩類門禁語義明確** —— Lean 固定 Gateway A（已審核、可追溯的計劃）與 Gateway B（tested candidate）；部署後驗收能力不足進入可恢復 `manual_required`，不阻塞 test 交付
-3. **有界迴圈** —— 計劃只修訂一次、修復沿用已有 Review（只有未解決的 finding 或敏感路徑改動才做一次 delta closure）、單一 BUG 修復熔斷，超過即轉人工；`advance` 只接受流程定義的狀態遷移，其他跳轉須記錄人工授權
+3. **修復與恢復** —— 方案評審可退回修訂一次。程式碼評審或測試反覆失敗時繼續修復。測試階段卡住的候選可依實際證據退回修復或同步主幹，其他恢復須記錄使用者授權。部署進行中先用 `release-test --resume` 完成該次部署。
 4. **角色邊界硬隔離** —— hooks 透過 `CC_NEXS_ROLE` 環境變數攔截越權操作
 5. **預設可插拔** —— 新專案棧寫新 preset，不動 core
 6. **多執行時同源** —— Claude Code、Codex、Pi 共享 command SOP；執行時只適配角色排程、模型解析和許可權攔截

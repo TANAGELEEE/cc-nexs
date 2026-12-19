@@ -1,6 +1,6 @@
 ---
 name: cc-nexs-approve-release
-description: "Invoke only through /cc-nexs:approve-release or /skill:cc-nexs-approve-release. Record Gateway B approval for an exact candidate and its test evidence or authorized environment exception."
+description: "Invoke only through /cc-nexs:approve-release or /skill:cc-nexs-approve-release. Record Gateway B approval for an exact candidate and its test evidence or authorized test exception."
 disable-model-invocation: true
 ---
 

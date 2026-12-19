@@ -40,6 +40,11 @@ export function assertReleaseExceptionCurrent(progress, binding, review = {}) {
     environmentEvidence: exception.environment_evidence,
     rollbackEvidence: exception.rollback_evidence,
   }, review);
+  // Through v0.21.7, even a pure authorization gap was saved as an outage.
+  // Compare in that legacy format without rewriting the approval or its evidence.
+  if (rebuilt.kind === 'test_authorization_gap' && exception.kind === 'test_environment_unavailable') {
+    rebuilt.kind = exception.kind;
+  }
   const attempt = progress.delivery.test.attempts.at(-1);
   if (!jsonValuesEqual(rebuilt, exception)
     || (progress.mode === 'lean' ? binding.plan_binding : binding.hotfix_scope_binding) !== verificationScopeHash(progress)

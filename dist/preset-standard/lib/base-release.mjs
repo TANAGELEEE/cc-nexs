@@ -46,7 +46,7 @@ export function runBaseRelease({ cwd = process.cwd(), featureId, progressPath = 
   const mergeState = initial.mode === 'hotfix' ? 'HOTFIX_BASE_MERGING' : 'BASE_MERGING';
   if (![mergeState, initial.mode === 'hotfix' ? 'HOTFIX_BASE_MERGE_BLOCKED' : 'BASE_MERGE_BLOCKED'].includes(initial.state)) throw new Error(`[cc-nexs] base release requires ${mergeState}, found ${initial.state}`);
   const failureContext = { progressFile, progress: initial };
-  const unlock = acquireTestReleaseLock(progressFile);
+  const unlock = acquireTestReleaseLock(progressFile, { allowStaleRecovery: true });
   try {
     const context = resolveCandidateContext({ cwd, featureId, progressPath: progressFile, includeDocs: false });
     return executeBaseRelease(context);
@@ -197,7 +197,7 @@ export function preflightBaseRelease({ cwd = process.cwd(), featureId, progressP
     // between the in-flight check and the move; a held lock means one is starting.
     let unlock = () => {};
     if (state === 'TEST_RELEASE') {
-      try { unlock = acquireTestReleaseLock(context.progressFile); } catch { unlock = null; }
+      try { unlock = acquireTestReleaseLock(context.progressFile, { allowStaleRecovery: true }); } catch { unlock = null; }
     }
     try {
       const current = unlock && readProgressV2(context.progressFile);

@@ -354,6 +354,7 @@ export function assertCandidateExcludesTestHistory({ repo, sourceCommit, baseBra
 // The deployment proves the candidate when its full commit contains the
 // integration commit; the actual deployed commit is what gets recorded.
 export function resolveDeployedRevision({ repo, targetBranch, revision, integrationCommit }) {
+  if (!integrationCommit) return null;
   if (revision === integrationCommit) return { revision, relation: 'exact' };
   if (typeof revision !== 'string' || !/^[0-9a-f]{7,40}$/i.test(revision)) return null;
   fetchBase(repo, targetBranch);
@@ -437,6 +438,44 @@ function hasConflictMarkers(file) {
   return /^(<{7}|>{7})( |$)/m.test(bytes.toString('utf8'));
 }
 
+// A stopped controller can leave the detached checkout behind before its
+// integration is recorded. Reuse only the exact detached target or a clean
+// merge of its two parents. Preserve conflicts for the normal handoff.
+function recoverIntegrationWorktree({ repo, worktree, root, sourceCommit, targetBefore }) {
+  const real = realpathSync.native(worktree);
+  const expected = resolve(realpathSync.native(root), relative(root, worktree));
+  const refuse = () => { throw new Error(`[cc-nexs] cannot safely resume interrupted test worktree: ${worktree}`); };
+  if (relative(expected, real) !== '' || !isWorktreeRegistered(git(repo, ['-c', 'core.quotePath=false', 'worktree', 'list', '--porcelain']), real)
+    || git(real, ['branch', '--show-current'])) refuse();
+  const head = git(real, ['rev-parse', 'HEAD']);
+  if (existsSync(git(real, ['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD']))) {
+    if (git(real, ['rev-parse', 'MERGE_HEAD']) !== sourceCommit || !isAncestor(repo, head, targetBefore)) refuse();
+    const conflicts = git(real, ['diff', '--name-only', '--diff-filter=U', '-z']).split('\0').filter(Boolean);
+    return { status: 'conflicts', worktree, conflicts, targetBefore: head };
+  }
+  if (git(real, ['status', '--porcelain', '--ignored', '--untracked-files=all'])) refuse();
+  if (head === targetBefore && !isAncestor(repo, sourceCommit, targetBefore)) return { status: 'checkout' };
+  if (!isAncestor(repo, head, targetBefore)) {
+    const parents = git(real, ['show', '-s', '--format=%P', 'HEAD']).split(' ');
+    if (parents.length !== 2 || parents[1] !== sourceCommit || !isAncestor(repo, parents[0], targetBefore)) refuse();
+    let automatic;
+    try { automatic = git(repo, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ...parents]).split('\0')[0]; }
+    catch (error) {
+      // A resolution (including rerere) must go through the same path checks
+      // as a recorded conflict before the existing merge can be pushed.
+      if (error.status !== 1 || !error.stdout) throw error;
+      const conflicts = error.stdout.split('\0').slice(1).filter(Boolean);
+      return { status: 'conflicts', worktree, conflicts, targetBefore: parents[0] };
+    }
+    if (automatic !== git(real, ['rev-parse', 'HEAD^{tree}'])) refuse();
+    if (parents[0] === targetBefore) return { status: 'checkout' };
+  }
+  // A concurrent push changed the target. This pristine checkout is now
+  // obsolete and safe to recreate from the new tip.
+  git(repo, ['worktree', 'remove', real]);
+  return null;
+}
+
 function integrateOnce({
   repo,
   repositoryId,
@@ -448,6 +487,7 @@ function integrateOnce({
   verifyIntegration = null,
   preserveConflicts = false,
   conflictWorktree = null,
+  resumeWorktreeRoot = null,
   keepTarget = [],
 }) {
   assertSegment(repositoryId, 'repository id');
@@ -458,6 +498,13 @@ function integrateOnce({
   }
   const target = fetchBase(repo, targetBranch);
   const targetBefore = git(repo, ['rev-parse', target]);
+  let recovered;
+  if (resumeWorktreeRoot && conflictWorktree && existsSync(conflictWorktree)) {
+    recovered = recoverIntegrationWorktree({
+      repo, worktree: assertWithin(resumeWorktreeRoot, conflictWorktree), root: resumeWorktreeRoot, sourceCommit, targetBefore,
+    });
+    if (recovered?.status === 'conflicts') return { repository: repositoryId, sourceCommit, targetBranch, ...recovered };
+  }
   if (requireTargetAncestor && !isAncestor(repo, targetBefore, sourceCommit)) {
     throw new Error(`[cc-nexs] BASE_CHANGED: candidate ${sourceCommit} does not contain current origin/${targetBranch} ${targetBefore}`);
   }
@@ -487,7 +534,7 @@ function integrateOnce({
   let registered = false;
   let keepWorktree = false;
   try {
-    git(repo, ['worktree', 'add', '--detach', integrationWorktree, target]);
+    if (!recovered) git(repo, ['worktree', 'add', '--detach', integrationWorktree, target]);
     registered = true;
     const identity = resolveGitIdentity(repo);
     let autoResolved = null;

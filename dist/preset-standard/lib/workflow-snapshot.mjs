@@ -3,10 +3,10 @@ import { dirname, join } from 'node:path';
 
 import { assertGatewayAPlanContract, resolveFeatureProgress } from './approval-command.mjs';
 import { findWorkspaceRoot, loadCandidateConfig, resolveCandidateContext } from './candidate-context.mjs';
-import { planReviewPolicy } from './plan-contract.mjs';
-import { transitionMarkdown, transitionState } from './progress-io.mjs';
+import { assertPlanReviewHandoff, planReviewPolicy } from './plan-contract.mjs';
+import { transitionMarkdown } from './progress-io.mjs';
 import { appendMutationEvent, appendProgressEvent, candidateFingerprint, readProgressV2, retireAcceptance, writeProgressV2 } from './progress-v2.mjs';
-import { TEST_RELEASE_IN_FLIGHT, isAllowedTransition, nextStep } from './state-machine.mjs';
+import { isAllowedTransition, isRecoveredRepairState, nextStep } from './state-machine.mjs';
 import { hasReviewBaseline, reviewRequirement, reviewSatisfied } from './review-policy.mjs';
 import { reviewCarried } from './review-carry.mjs';
 import { baseSyncCarryReady, provenBaseSyncCarry } from './base-sync-carry.mjs';
@@ -94,6 +94,8 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
     if (existsSync(join(directory, 'plan.md')) && existsSync(join(directory, 'requirements.md'))) {
       try {
         const binding = assertGatewayAPlanContract({ progressFile, progress });
+        workflow.plan_sha256 = binding.combined_sha256;
+        assertPlanReviewHandoff(progress, binding);
         if (progress.state === 'PLANNING') workflow.plan_review = planReviewPolicy(binding, progress.plan_review);
         else if (progress.state === 'PLAN_PENDING_HUMAN' && progress.plan_review?.plan_sha256 && progress.plan_review.plan_sha256 !== binding.combined_sha256) {
           workflow.plan_issue = 'the plan changed after its review; return to PLANNING so the corrected plan is reviewed before approval';
@@ -103,11 +105,12 @@ export function buildWorkflowSnapshot({ cwd = process.cwd(), featureId, progress
       }
     }
   }
-  // A recovery into a repair state is a request for a repair: until the candidate
-  // changes, the Developer repairs instead of reusing the evidence that led here.
-  const recovery = (progress.events || []).findLast((event) => event.type === 'state.recovery_authorized');
-  workflow.repair_pending = Boolean(recovery?.data?.candidate && recovery.data.to === progress.state
-    && recovery.data.candidate === (fingerprint || null));
+  // Only the recovery paired with this entry into repair can hold it open.
+  const entered = progress.events.findLastIndex(event => event.to);
+  const recovery = progress.events[entered - 1];
+  workflow.repair_pending = Boolean(isRecoveredRepairState(progress.state) && fingerprint
+    && recovery?.type === 'state.recovery_authorized' && recovery.data?.to === progress.state
+    && progress.events[entered].to === progress.state && recovery.data.candidate === fingerprint);
   const modeConfig = config.preset?.modes?.[mode];
   return {
     progressFile,
@@ -184,7 +187,11 @@ function actionHint(progress, { action, round, circuitBreaker, issue, policy }) 
     case 'await_human': {
       const blockers = progress.delivery?.test?.attempts?.at(-1)?.verification?.evidence;
       const needed = blockers?.filter(item => item?.type === 'human_input_required') || [];
-      if (needed.length && progress.state.endsWith('DEPLOYED_NEEDS_MANUAL_VERIFY')) return needed.map(item => `${item.check}: ${item.required_input} — ${item.resume_action}`).join('; ');
+      if (needed.length && progress.state.endsWith('DEPLOYED_NEEDS_MANUAL_VERIFY')) {
+        // Keep each request once, even when several Verifiers need the same input.
+        const requests = new Set(needed.map(item => `${item.check}: ${item.required_input} — ${item.resume_action}`));
+        return [...requests].join('; ');
+      }
       return 'Resolve the recorded blocker before resuming this task.';
     }
     case 'continue': case 'continue_to_test': case 'complete': return `next ${id}`;
@@ -347,7 +354,6 @@ function selfRecoveryRefusal(status, progress, from, to) {
   if (!rule?.from.includes(from) || !rule.to.includes(to)) {
     return `--recover from ${from} to ${to} requires --authorization-evidence with the user's actual instruction; without it only a candidate stuck in test may return to repair or base sync`;
   }
-  if (TEST_RELEASE_IN_FLIGHT.includes(progress.delivery?.test?.status)) return 'a test integration or deployment is in flight; resume it instead of recovering';
   const review = status.input.workflow.review;
   const fullReview = status.input.mode === 'lean' ? hasReviewBaseline(progress) : Boolean(progress.review_baseline?.fingerprint);
   if (review.required && !review.carried && !fullReview) return 'the candidate has no full Review yet; a recovery past it requires --authorization-evidence with the user\'s actual instruction';
@@ -363,29 +369,30 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
   const status = featureStatus({ cwd, featureId, progressPath });
   const markdown = join(dirname(status.progressFile), 'progress.md');
   if (!existsSync(markdown)) throw new Error(`[cc-nexs] progress.md not found beside ${status.progressFile}`);
-  if (from === status.input.state && to !== 'HUMAN_INTERVENTION' && !recover
+  if (from !== status.input.state) throw new Error(`[cc-nexs] state mismatch: expected ${from}, found ${status.input.state}`);
+  const evidence = String(authorizationEvidence).trim();
+  if (evidence && !recover) throw new Error('[cc-nexs] --authorization-evidence requires --recover to record the authorized move');
+  if (to !== 'HUMAN_INTERVENTION' && !recover
       && !(status.next.action === 'correct_plan' && to === status.next.next)
       && (status.next.circuitBreaker || ['record_review', 'record_test_verification', 'correct_plan', 'review_amendment', 'request_scope_change'].includes(status.next.action))) {
     throw new Error(`[cc-nexs] ${status.hint}`);
   }
   // A recovered repair belongs to the Developer until the candidate changes.
-  if (from === status.input.state && status.input.workflow.repair_pending && to !== 'HUMAN_INTERVENTION' && !String(authorizationEvidence).trim()) {
+  if (status.input.workflow.repair_pending && to !== 'HUMAN_INTERVENTION' && !evidence) {
     throw new Error('[cc-nexs] the recovered repair has not changed the candidate yet; commit the repair before moving on');
   }
-  const recovering = status.input.state === from && (recover || !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, hasBaseline: status.input.workflow.review.has_baseline, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried }));
-  if (recovering && !recover) {
+  if (!recover && !isAllowedTransition({ mode: status.input.mode, from, to, next: status.next.next, hasBaseline: status.input.workflow.review.has_baseline, reviewRequired: status.input.workflow.review.required && !status.input.workflow.review.carried })) {
     throw new Error(`[cc-nexs] ${from} -> ${to} is not a workflow transition (next: ${status.next.next}). Run the controller for the current step; a return to repair or base sync uses --recover --reason "<observed evidence>"; any other recovery adds --authorization-evidence "<the user's instruction>"`);
   }
-  // A recovery holds the test release lock, so a deployment cannot start between
-  // its checks and the move.
+  // Ordinary release outcomes also compete with a deployment starting or resuming.
   let unlock = () => {};
-  if (recovering) {
-    try { unlock = acquireTestReleaseLock(status.progressFile); }
-    catch { throw new Error('[cc-nexs] a test release is running for this task; resume it before recovering'); }
+  if (recover || /^(?:HOTFIX_)?TEST_(?:RELEASE(?:_BLOCKED)?|MERGE_CONFLICT)$/.test(from)) {
+    try { unlock = acquireTestReleaseLock(status.progressFile, { allowStaleRecovery: true }); }
+    catch { throw new Error('[cc-nexs] a test release is running for this task; resume it before moving on'); }
   }
   try {
-    if (recovering) {
-      const evidence = String(authorizationEvidence).trim();
+    let recovery = null;
+    if (recover) {
       const progress = readProgressV2(status.progressFile);
       if (progress.revision !== status.revision || progress.state !== from) throw new Error('[cc-nexs] the task changed while recovering; resume with next');
       const hotfixState = /(?:^|_)HOTFIX_/.test(to);
@@ -397,12 +404,14 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
         if (refusal) throw new Error(`[cc-nexs] ${refusal}`);
         if (!String(reason).trim()) throw new Error('[cc-nexs] a recovery to a repair or sync state requires --reason with the observed evidence');
       }
-      appendProgressEvent(status.progressFile, { type: 'state.recovery_authorized', from: null, to: null, data: {
-        from, to, candidate: progress.local_verification?.candidate_fingerprint || null,
+      recovery = {
+        candidate: progress.local_verification?.candidate_fingerprint || null,
         ...(evidence ? { authorization_evidence: evidence } : { orchestrator_reason: String(reason).trim() }),
-      } });
+      };
     }
-    transitionState(markdown, { from, to, reason });
+    const data = to === 'PLAN_REVIEWING' && status.input.workflow.plan_sha256 ? { plan_sha256: status.input.workflow.plan_sha256 } : {};
+    appendProgressEvent(status.progressFile, { type: 'state.transition', from, to, reason, expectedRevision: status.revision, recovery, data });
+    transitionMarkdown(markdown, { from, to, reason });
   } finally { unlock(); }
   const progress = readProgressV2(status.progressFile);
   return {
@@ -411,7 +420,7 @@ export function advanceFeatureState({ cwd = process.cwd(), featureId, progressPa
     from,
     to: progress.state,
     revision: progress.revision,
-    expectedNext: status.input.state === from ? status.next.next : null,
+    expectedNext: status.next.next,
     progressFile: status.progressFile,
   };
 }

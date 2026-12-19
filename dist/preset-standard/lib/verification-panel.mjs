@@ -155,13 +155,17 @@ export function mergeVerifierResults(verifiers, { requiredChecks = [], confirmat
     throw new Error(`[cc-nexs] rerun these checks with another Verifier and record the outcome with --confirm-json before recording the panel: ${disputed.join('; ')}`);
   }
   const notRun = rows.filter((row) => row.result === 'not_run');
-  const blockers = notRun.map((row) => {
-    const entry = row.decision;
-    return {
+  // One matrix decision can still require several independent inputs. Keep each
+  // request for validation and approval, even when the check IDs are identical.
+  const blockers = notRun.flatMap((row) => {
+    const requests = row.entries.filter(entry => text(entry.required_input))
+      .sort((a, b) => a.verifier.localeCompare(b.verifier));
+    // A row with no concrete request must still fail the manual blocker check.
+    return (requests.length ? requests : [row.decision]).map(entry => ({
       ...entry, type: 'human_input_required',
       attempted: entry.attempted || row.entries.map((item) => `${item.verifier}: ${item.reason}`).join('; '),
       required_input: entry.required_input || '', resume_action: entry.resume_action || '',
-    };
+    }));
   });
   const status = rows.some((row) => row.result === 'failed') ? 'blocked' : notRun.length ? 'manual_required' : 'passed';
   const evidence = [

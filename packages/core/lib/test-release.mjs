@@ -17,6 +17,7 @@ import { assertCandidateExcludesTestHistory, integrateCandidateToTest, removeInt
 import { approvedPlanDeliveryContract } from './plan-contract.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import {
+  acquireProgressLease,
   beginTestRelease,
   assertTestAttemptNotInvalidated,
   completeTestRelease,
@@ -38,6 +39,7 @@ export function preflightTestRelease({
   manual = false,
   hotfix = false,
   retry = false,
+  resume = false,
   verification = false,
 } = {}) {
   if (!featureId) throw new Error('feature id is required');
@@ -161,14 +163,26 @@ export function preflightTestRelease({
     }
   }
   const source = Object.fromEntries(repositories.map((repo) => [repo.id, repo.sourceCommit]));
+  // Older controllers could record a local failure while CI was still deploying,
+  // clearing the Review. Only collect that attempt's receipt. The failure stays
+  // authoritative and next sends the candidate to repair once CI finishes.
+  const latest = progress.delivery.test.attempts.at(-1);
+  const local = progress.local_verification;
+  const receiptOnly = resume && !verification && progress.state === 'TEST_RELEASE'
+    && local?.status === 'failed' && local.candidate_fingerprint === releaseFingerprint(source)
+    && local.attempts?.at(-1)?.status === 'failed' && local.attempts.at(-1).fingerprint === local.candidate_fingerprint
+    && WAITING_STATUSES.has(latest?.status) && latest.status === progress.delivery.test.status
+    && latest.fingerprint === local.candidate_fingerprint && jsonValuesEqual(latest.source, source);
   if (['lean', 'hotfix'].includes(progress.mode)) {
     const scope = releaseScope(progress, progressFile);
     for (const item of repositories) assertLeanPaths(progress, scope, item.id, item.repo, item.sourceCommit);
-    const localChecks = extractLocalVerificationChecks(scope);
-    assertRecordedLocalVerification(progress, { source: source, fingerprint: releaseFingerprint(source), expectedChecks: localChecks });
+    if (!receiptOnly) {
+      const localChecks = extractLocalVerificationChecks(scope);
+      assertRecordedLocalVerification(progress, { source, fingerprint: releaseFingerprint(source), expectedChecks: localChecks });
+      if (hotfix) assertHotfixReleaseEvidence(progress, source, config.mergedReview);
+      else assertLeanReleaseEvidence(progress, source, config.mergedReview);
+    }
   }
-  if (hotfix) assertHotfixReleaseEvidence(progress, source, config.mergedReview);
-  else if (progress.mode === 'lean') assertLeanReleaseEvidence(progress, source, config.mergedReview);
 
   const release = { ...config.mergedRelease?.test, ...progress.delivery.test.target };
   if (progress.delivery.test.target) validateTestTarget(progress.delivery.test.target, workspace.repositories, deployRepositories.map(repo => repo.id));
@@ -252,12 +266,13 @@ export function runTestRelease({
   resume = false,
   capabilityAttested: _capabilityAttested = false,
 } = {}) {
-  let context = preflightTestRelease({ cwd, featureId, progressPath, hotfix, retry: retry || resume });
+  const options = { cwd, featureId, progressPath, hotfix, retry: retry || resume, resume };
+  let context = preflightTestRelease(options);
   if (dryRun) return { kind: 'test-release', dryRun: true, ...summary(context) };
 
   const releaseLock = acquireTestReleaseLock(context.progressFile, { allowStaleRecovery: retry || resume });
   try {
-    context = preflightTestRelease({ cwd, featureId, progressPath, hotfix, retry: retry || resume });
+    context = preflightTestRelease(options);
     const blockedState = hotfix ? 'HOTFIX_TEST_RELEASE_BLOCKED' : 'TEST_RELEASE_BLOCKED';
     if ((retry || resume) && context.progress.state === blockedState) {
       reopenTestRelease(context.progressFile, { expectedRevision: context.progress.revision });
@@ -266,6 +281,10 @@ export function runTestRelease({
     const latest = context.progress.delivery.test.attempts.at(-1);
     // An invalidated or superseded conflict no longer describes the current candidate.
     if (latest?.status === 'merge_conflict' && latest.invalidated_at == null && latest.fingerprint === releaseFingerprint(context.source)) {
+      if (resume && context.progress.state === (hotfix ? 'HOTFIX_TEST_RELEASE' : 'TEST_RELEASE')) {
+        const conflict = Object.entries(latest.integrations).find(([, entry]) => entry.status === 'conflicts');
+        if (conflict) return finishIntegrationConflict(context, latest, ...conflict);
+      }
       throw new Error('[cc-nexs] resolve-test-conflict must finish the current integration before retry');
     }
     if (resume) return resumeTestRelease(context);
@@ -281,7 +300,7 @@ export function runTestRelease({
       return { kind: 'test-release', reused: true, attempt: started.attempt, ...summary(context) };
     }
     if (started.reused && started.attempt.status === 'running') {
-      throw new Error('[cc-nexs] previous test release is still running; use --retry only after confirming the prior controller stopped');
+      throw new Error('[cc-nexs] previous test release is still running; use --resume to continue the same attempt');
     }
     if (started.reused && started.attempt.status === 'failed') {
       throw new Error('[cc-nexs] previous test release failed; pass --retry after resolving the cause');
@@ -293,7 +312,7 @@ export function runTestRelease({
     reclaimTestConflictWorktrees(context, { keepAttemptId: attemptId });
     try {
       const integration = integratePendingRepositories(context, attemptId);
-      if (integration?.status === 'conflicts') return { kind: 'test-release', reused: false, attempt: readProgressV2(context.progressFile).delivery.test.attempts.find((item) => item.id === attemptId), ...integration, ...summary(context) };
+      if (integration) return integration;
 
       const current = readProgressV2(context.progressFile);
       const attempt = current.delivery.test.attempts.find((item) => item.id === attemptId);
@@ -348,18 +367,21 @@ function resumeTestRelease(context) {
     }
     throw new Error(`[cc-nexs] --resume requires a running or deploying attempt, found ${attempt.status}`);
   }
+  // An unfinished repository proves the controller never reached the driver.
+  // Once integration was recorded, a stopped driver may already have started CI.
+  const startDriver = attempt.status === 'running' && !attempt.driver_started
+    && (attempt.conflict_resolved || context.deployRepositories.some(repo => !attempt.integrations[repo.id]));
   if (attempt.status === 'running') {
-    const integration = integratePendingRepositories(context, attempt.id);
-    if (integration?.status === 'conflicts') return { kind: 'test-release', reused: true, ...integration, attempt: readProgressV2(context.progressFile).delivery.test.attempts.at(-1), ...summary(context) };
+    const integration = integratePendingRepositories(context, attempt.id, { resume: true });
+    if (integration) return integration;
     attempt = readProgressV2(context.progressFile).delivery.test.attempts.at(-1);
   }
-  const startAfterConflict = attempt.conflict_resolved && !attempt.driver_started;
-  if (startAfterConflict) {
+  if (startDriver) {
     const progress = readProgressV2(context.progressFile);
     progress.delivery.test.attempts.at(-1).driver_started = true;
     writeProgressV2(context.progressFile, progress);
   }
-  const driverResult = invokeDriver(context, attempt, startAfterConflict ? 'release_test' : 'release_test_status');
+  const driverResult = invokeDriver(context, attempt, startDriver ? 'release_test' : 'release_test_status');
   persistDriverResult(context.progressFile, attempt, driverResult);
   return {
     kind: 'test-release',
@@ -369,15 +391,34 @@ function resumeTestRelease(context) {
   };
 }
 
-function integratePendingRepositories(context, attemptId) {
+// Recording the conflicted repository, the attempt outcome and the handoff
+// are separate durable steps. Resume at the first unfinished step.
+function finishIntegrationConflict(context, attempt, repository, { conflicts, worktree }) {
+  if (attempt.status === 'running') {
+    completeTestRelease(context.progressFile, { attemptId: attempt.id, status: 'merge_conflict', reason: `resolve ${conflicts.join(', ')}` });
+  }
+  const progress = appendProgressEvent(context.progressFile, {
+    type: 'delivery.test.merge_conflict', from: context.progress.state,
+    to: context.progress.mode === 'hotfix' ? 'HOTFIX_TEST_MERGE_CONFLICT' : 'TEST_MERGE_CONFLICT',
+    reason: conflicts.join(', '), data: { repository, worktree },
+  });
+  return {
+    kind: 'test-release', reused: context.progress.delivery.test.attempts.at(-1)?.id === attempt.id,
+    attempt: progress.delivery.test.attempts.at(-1), status: 'conflicts', repository, conflicts, worktree, ...summary(context),
+  };
+}
+
+function integratePendingRepositories(context, attemptId, { resume = false } = {}) {
   let progress = readProgressV2(context.progressFile);
+  const conflictRoot = resolve(context.workspaceRoot, '.cc-nexs', 'runtime', 'test-conflicts');
   for (const repository of context.deployRepositories) {
-    const existing = progress.delivery.test.attempts
-      .find((attempt) => attempt.id === attemptId)?.integrations?.[repository.id];
+    const attempt = progress.delivery.test.attempts.find((item) => item.id === attemptId);
+    const existing = attempt.integrations[repository.id];
     if (existing) {
       if (existing.sourceCommit !== repository.sourceCommit || existing.targetBranch !== repository.targetBranch) {
         throw new Error(`[cc-nexs] recorded test integration does not match the bound candidate for ${repository.id}`);
       }
+      if (existing.status === 'conflicts') return finishIntegrationConflict(context, attempt, repository.id, existing);
       continue;
     }
     if (repository.dedicatedTarget) {
@@ -402,7 +443,8 @@ function integratePendingRepositories(context, attemptId) {
       expectedSourceCommit: repository.sourceCommit,
       targetBranch: repository.targetBranch,
       preserveConflicts: true,
-      conflictWorktree: resolve(context.workspaceRoot, '.cc-nexs', 'runtime', 'test-conflicts', context.progress.feature.id, attemptId, repository.id),
+      conflictWorktree: join(conflictRoot, context.progress.feature.id, attemptId, repository.id),
+      resumeWorktreeRoot: resume ? conflictRoot : null,
       keepTarget: repository.keepTarget,
     });
     if (result.autoResolved) {
@@ -416,9 +458,7 @@ function integratePendingRepositories(context, attemptId) {
         targetBranch: result.targetBranch, targetBefore: result.targetBefore,
         integrationCommit: null, status: 'conflicts', conflicts: result.conflicts, worktree: result.worktree,
       });
-      completeTestRelease(context.progressFile, { attemptId, status: 'merge_conflict', reason: `resolve ${result.conflicts.join(', ')}` });
-      appendProgressEvent(context.progressFile, { type: 'delivery.test.merge_conflict', from: context.progress.state, to: context.progress.mode === 'hotfix' ? 'HOTFIX_TEST_MERGE_CONFLICT' : 'TEST_MERGE_CONFLICT', reason: result.conflicts.join(', '), data: { repository: repository.id, worktree: result.worktree } });
-      return { status: 'conflicts', repository: repository.id, conflicts: result.conflicts, worktree: result.worktree };
+      return finishIntegrationConflict(context, attempt, repository.id, result);
     }
     recordTestIntegration(context.progressFile, {
       attemptId,
@@ -512,18 +552,32 @@ function removeStaleReleaseLock(lockPath, ownerPath) {
   let owner;
   try { owner = JSON.parse(readFileSync(ownerPath, 'utf8')); }
   catch { return false; }
-  if (owner.hostname !== hostname() || !Number.isInteger(owner.pid)) return false;
+  if (owner?.hostname !== hostname() || !Number.isInteger(owner.pid) || owner.pid <= 0) return false;
   try {
     process.kill(owner.pid, 0);
     return false;
   } catch (error) {
     if (error.code !== 'ESRCH') return false;
   }
-  rmSync(lockPath, { recursive: true, force: true });
-  return true;
+  // Two resumptions may observe the same dead PID. Serialize reaping with
+  // the progress lease and recheck the identity before touching the lock.
+  const release = acquireProgressLease(lockPath);
+  try {
+    const current = JSON.parse(readFileSync(ownerPath, 'utf8'));
+    if (!jsonValuesEqual(current, owner)) return false;
+    rmSync(lockPath, { recursive: true, force: true });
+    return true;
+  } catch { return false; }
+  finally { release(); }
 }
 
 function invokeDriver(context, attempt, operation) {
+  for (const repository of context.deployRepositories) {
+    const entry = attempt.integrations?.[repository.id];
+    if (entry?.targetBranch !== repository.targetBranch || entry?.sourceCommit !== repository.sourceCommit) {
+      throw new Error(`[cc-nexs] missing or mismatched test integration for ${repository.id}`);
+    }
+  }
   const payload = {
     schema_version: 1,
     operation,
@@ -562,6 +616,11 @@ function invokeDriver(context, attempt, operation) {
 }
 
 export function invokeTestReleaseDriver({ driver, workspaceRoot, payload, resolveRevision = null }) {
+  for (const [repository, integration] of Object.entries(payload.integrations || {})) {
+    if (!integration?.integrationCommit || integration.status === 'conflicts') {
+      throw new Error(`[cc-nexs] missing test integration for ${repository}`);
+    }
+  }
   let output;
   try {
     const resolved = resolveCliCommand(driver.command, driver.args, { cwd: workspaceRoot, allowPythonLauncher: true });

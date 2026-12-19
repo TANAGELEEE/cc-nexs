@@ -8,6 +8,10 @@ export const TEST_RELEASE_IN_FLIGHT = ['running', 'deploying', 'awaiting_receipt
 // A repair state entered by recovery stays with the Developer until the candidate changes.
 const RECOVERED_REPAIR = { TEST_FIXING: ['lean-developer', 'fix_test'], HOTFIX_FIXING: ['hotfix-developer', 'fix_hotfix'] };
 
+export function isRecoveredRepairState(state) {
+  return Object.hasOwn(RECOVERED_REPAIR, state);
+}
+
 // A recorded result, including the round and the candidate, is the only input
 // to these transitions. The text in a plan or BUG file cannot override it.
 const REVIEWS = [
@@ -91,8 +95,10 @@ export function nextStep({
     }
     if (workflow.amendment.status === 'blocked') return { next: state, role: null, action: 'request_scope_change', stop: true };
   }
-  if (workflow.repair_pending && RECOVERED_REPAIR[state] && enabledRoles.includes(RECOVERED_REPAIR[state][0])) {
-    return { next: state, role: RECOVERED_REPAIR[state][0], action: RECOVERED_REPAIR[state][1] };
+  if (workflow.repair_pending && isRecoveredRepairState(state)) {
+    const [developer, action] = RECOVERED_REPAIR[state];
+    const role = enabledRoles.includes(developer) ? developer : enabledRoles.includes('lean-developer') ? 'lean-developer' : null;
+    return { next: state, role, action };
   }
   if (mode === 'lean' && LEAN_DELTA_STATES.has(state) && workflow.review?.has_baseline === false) {
     return { next: 'CONSOLIDATED_REVIEW', role: null, action: 'continue' };
@@ -483,6 +489,10 @@ export const STATES = {
 // accepts only these (or nextStep's own `next`); anything else is a human-authorized recovery.
 const LEAN_OUTCOMES = {
   PLANNING: ['PLAN_REVIEWING'],
+  // A Planner may have fixed the contract before persisting the correction
+  // handoff, including for an older review with no captured plan hash.
+  PLAN_REVIEWING: ['PLANNING'],
+  PARSE_PLAN_REVIEW: ['PLANNING'],
   IMPLEMENTING: ['LOCAL_VERIFYING', 'LOCAL_VERIFY_FAILED'],
   LOCAL_VERIFYING: ['CANDIDATE_READY', 'CONSOLIDATED_REVIEW', 'LOCAL_VERIFY_FAILED'],
   REVIEW_FIXING: ['LOCAL_REVERIFYING', 'LOCAL_REVERIFY_FAILED'],
