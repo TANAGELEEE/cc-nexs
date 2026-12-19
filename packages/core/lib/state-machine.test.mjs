@@ -133,18 +133,17 @@ test('lean mode: a carried Review lets a repaired candidate reach test and Gatew
     { next: 'CONSOLIDATED_REVIEW', role: 'lean-reviewer', action: 'review_candidate' }, 'a first candidate still gets its full Review before test');
 });
 
-test('lean mode: review findings are fixed once and closed against the delta', () => {
+test('lean mode: review findings are repaired and closed against the delta without a human stop', () => {
   assert.deepEqual(nextStep({ state: 'CONSOLIDATED_REVIEW_BLOCKED', enabledRoles: leanRoles, mode: 'lean' }), {
     next: 'REVIEW_FIXING', role: 'lean-developer', action: 'fix_review',
   });
   assert.deepEqual(nextStep({ state: 'LOCAL_REVERIFYING', enabledRoles: leanRoles, mode: 'lean', workflow: { local_verification: { context: 'review' } } }), {
     next: 'REVIEW_CLOSURE', role: 'lean-reviewer', action: 'review_delta',
   });
-  const closure = (closure_attempts) => nextStep({ state: 'REVIEW_CLOSURE_BLOCKED', enabledRoles: leanRoles, mode: 'lean', thresholds: { review_revision: 3, fix_per_bug: 2 }, workflow: { review: { closure_attempts } } });
-  assert.deepEqual(closure(2), { next: 'REVIEW_FIXING', role: 'lean-developer', action: 'fix_review' }, 'a blocked closure repairs again without a human');
-  const stopped = closure(3);
-  assert.equal(stopped.next, 'HUMAN_INTERVENTION');
-  assert.equal(stopped.stop, true);
+  const closure = (closure_attempts) => nextStep({ state: 'REVIEW_CLOSURE_BLOCKED', enabledRoles: leanRoles, mode: 'lean', workflow: { review: { closure_attempts } } });
+  for (const attempts of [1, 3, 8]) {
+    assert.deepEqual(closure(attempts), { next: 'REVIEW_FIXING', role: 'lean-developer', action: 'fix_review' }, 'a blocked closure repairs again without a human');
+  }
 });
 
 test('lean mode: recorded exact Review survives a crash before the state transition', () => {
@@ -271,12 +270,10 @@ test('lean mode: Gateway B implementation feedback is repaired through delta rev
   assert.deepEqual(nextStep({ state: 'GATEWAY_B_LOCAL_REVERIFYING', enabledRoles: leanRoles, mode: 'lean' }), {
     next: 'GATEWAY_B_DELTA_REVIEW', role: 'lean-reviewer', action: 'review_gateway_b_delta',
   });
-  const delta = (gateway_b_delta_attempts) => nextStep({ state: 'GATEWAY_B_DELTA_REVIEW_BLOCKED', enabledRoles: leanRoles, mode: 'lean', thresholds: { review_revision: 3, fix_per_bug: 2 }, workflow: { review: { gateway_b_delta_attempts } } });
-  assert.deepEqual(delta(1), { next: 'GATEWAY_B_FIXING', role: 'lean-developer', action: 'fix_review' }, 'a blocked delta repairs again without a human');
-  const blocked = delta(3);
-  assert.equal(blocked.next, 'HUMAN_INTERVENTION');
-  assert.equal(blocked.circuitBreaker, 'gateway_b_review');
-  assert.equal(blocked.stop, true);
+  const delta = (gateway_b_delta_attempts) => nextStep({ state: 'GATEWAY_B_DELTA_REVIEW_BLOCKED', enabledRoles: leanRoles, mode: 'lean', workflow: { review: { gateway_b_delta_attempts } } });
+  for (const attempts of [1, 3, 8]) {
+    assert.deepEqual(delta(attempts), { next: 'GATEWAY_B_FIXING', role: 'lean-developer', action: 'fix_review' }, 'a blocked delta repairs again without a human');
+  }
 });
 
 test('lean mode: a local failure found in TEST_RELEASE before deployment returns to repair', () => {
@@ -316,7 +313,7 @@ test('hotfix mode: independently bound scope starts implementation and P3 also r
   }), { next: 'HOTFIX_REVIEWING', role: 'hotfix-reviewer', action: 'review_hotfix' });
 });
 
-test('hotfix mode: one repair delta closes or stops for human intervention', () => {
+test('hotfix mode: a blocked delta Review returns to repair', () => {
   assert.deepEqual(nextStep({ state: 'HOTFIX_REVIEW_BLOCKED', enabledRoles: hotfixRoles, mode: 'hotfix' }), {
     next: 'HOTFIX_FIXING', role: 'hotfix-developer', action: 'fix_hotfix',
   });
@@ -326,12 +323,12 @@ test('hotfix mode: one repair delta closes or stops for human intervention', () 
   assert.deepEqual(nextStep({
     state: 'HOTFIX_LOCAL_REVERIFYING', enabledRoles: hotfixRoles, mode: 'hotfix', workflow: { hotfix: { severity: 'P3' } },
   }), { next: 'HOTFIX_DELTA_REVIEW', role: 'hotfix-reviewer', action: 'review_hotfix_delta' });
-  const stopped = nextStep({ state: 'HOTFIX_DELTA_REVIEW_BLOCKED', enabledRoles: hotfixRoles, mode: 'hotfix' });
-  assert.equal(stopped.next, 'HUMAN_INTERVENTION');
-  assert.equal(stopped.stop, true);
+  assert.deepEqual(nextStep({ state: 'HOTFIX_DELTA_REVIEW_BLOCKED', enabledRoles: hotfixRoles, mode: 'hotfix' }), {
+    next: 'HOTFIX_FIXING', role: 'hotfix-developer', action: 'fix_hotfix',
+  });
 });
 
-test('hotfix mode: test failure counter and consumed delta both stop repeated repair loops', () => {
+test('hotfix mode: repeated test failures and change requests keep returning to repair', () => {
   const firstFailure = nextStep({
     state: 'HOTFIX_TEST_FAILED', enabledRoles: hotfixRoles, mode: 'hotfix',
     counters: { review_revision: 0, fix_per_bug: { HOTFIX_TEST: 1 } },
@@ -346,15 +343,15 @@ test('hotfix mode: test failure counter and consumed delta both stop repeated re
     thresholds: { review_revision: 1, fix_per_bug: 1 },
     workflow: { hotfix: { severity: 'P3', delta_attempts: 0 } },
   });
-  assert.equal(repeatedFailure.next, 'HUMAN_INTERVENTION');
-  assert.equal(repeatedFailure.circuitBreaker, 'hotfix_fix');
+  assert.equal(repeatedFailure.next, 'HOTFIX_FIXING');
+  assert.equal(repeatedFailure.stop, undefined);
 
   const consumedDelta = nextStep({
     state: 'HOTFIX_CHANGE_REQUESTED', enabledRoles: hotfixRoles, mode: 'hotfix',
     workflow: { hotfix: { severity: 'P2', delta_attempts: 1 } },
   });
-  assert.equal(consumedDelta.next, 'HUMAN_INTERVENTION');
-  assert.equal(consumedDelta.circuitBreaker, 'hotfix_delta');
+  assert.equal(consumedDelta.next, 'HOTFIX_FIXING');
+  assert.equal(consumedDelta.stop, undefined);
 });
 
 test('hotfix mode: a P3 boundary violation stops in a named human state', () => {

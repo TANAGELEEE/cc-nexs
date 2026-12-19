@@ -73,11 +73,6 @@ export function recordLeanReview({
       }
     }
   }
-  else if (context.progress.mode === 'hotfix') {
-    if ((closure || gatewayBDelta) && (context.progress.review?.closure_attempts || 0) >= 1) {
-      throw new Error('[cc-nexs] hotfix permits at most one delta Review; human intervention is required');
-    }
-  }
   if (closure && gatewayBDelta) throw new Error('[cc-nexs] review cannot be both closure and Gateway B delta');
   const firstReviewOnRepair = context.progress.mode === 'lean' && !hasReviewBaseline(context.progress)
     && ['LOCAL_REVERIFYING', 'GATEWAY_B_LOCAL_REVERIFYING'].includes(context.progress.state);

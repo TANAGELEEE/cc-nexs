@@ -1,5 +1,5 @@
 // cc-nexs core: state machine.
-// Pure logic: given a state + counters + role-list, decide next state and the role/action to invoke.
+// Pure logic: given a state + recorded workflow + role-list, decide next state and the role/action to invoke.
 // Side-effects (calling reviewer, writing progress) live in the orchestrator command, not here.
 
 const TERMINAL = new Set(['COMPLETE']);
@@ -75,8 +75,6 @@ const LOCAL_FAILURE = {
  */
 export function nextStep({
   state,
-  counters = {},
-  thresholds = { review_revision: 3, fix_per_bug: 3 },
   enabledRoles,
   humanGateApproved = false,
   workflow = {},
@@ -106,19 +104,17 @@ export function nextStep({
     }
   }
   if (mode === 'lean') {
-    return nextStepLean({ state, counters, thresholds, enabledRoles, humanGateApproved, workflow });
+    return nextStepLean({ state, enabledRoles, humanGateApproved, workflow });
   }
-  return nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow });
+  return nextStepHotfix({ state, enabledRoles, workflow });
 }
 
-function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = {} }) {
+function nextStepHotfix({ state, enabledRoles, workflow = {} }) {
   const has = (role) => enabledRoles.includes(role);
   const developer = has('hotfix-developer') ? 'hotfix-developer' : has('lean-developer') ? 'lean-developer' : null;
   const reviewer = has('hotfix-reviewer') ? 'hotfix-reviewer' : has('lean-reviewer') ? 'lean-reviewer' : null;
   const verifier = has('hotfix-verifier') ? 'hotfix-verifier' : has('lean-verifier') ? 'lean-verifier' : reviewer;
   const releaseApproved = workflow.release_approved === true;
-  const deltaAttempts = Number(workflow.hotfix?.delta_attempts || 0);
-  const testFailures = Number(counters.fix_per_bug?.HOTFIX_TEST || 0);
   const reviewStatus = workflow.review?.status || 'idle';
   const reviewExact = workflow.review?.exact === true;
   const closureAttempts = Number(workflow.review?.closure_attempts || 0);
@@ -132,12 +128,6 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
     return workflow.base_sync.approved
       ? { next: 'HOTFIX_BASE_MERGING', role: null, action: 'release_base' }
       : { next: 'HOTFIX_RELEASE_PENDING_HUMAN', role: null, action: 'await_release_approval', stop: true };
-  }
-  if (['HOTFIX_REVIEW_BLOCKED', 'HOTFIX_TEST_FAILED', 'HOTFIX_CHANGE_REQUESTED'].includes(state) && deltaAttempts >= 1) {
-    return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'hotfix_delta', stop: true };
-  }
-  if (state === 'HOTFIX_TEST_FAILED' && testFailures > thresholds.fix_per_bug) {
-    return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'hotfix_fix', bug: 'HOTFIX_TEST', stop: true };
   }
   switch (state) {
     case 'INIT':
@@ -168,7 +158,10 @@ function nextStepHotfix({ state, counters, thresholds, enabledRoles, workflow = 
         return { next: 'HOTFIX_DELTA_REVIEW', role: null, action: 'continue' };
       }
       return { next: 'HOTFIX_DELTA_REVIEW', role: reviewer, action: 'review_hotfix_delta' };
+    // Repeated review or test failures are repaired again; only a person can
+    // clear a P3 boundary breach or an outside blocker.
     case 'HOTFIX_DELTA_REVIEW_BLOCKED':
+      return { next: 'HOTFIX_FIXING', role: developer, action: 'fix_hotfix' };
     case 'HOTFIX_P3_BOUNDARY_BLOCKED':
     case 'HUMAN_INTERVENTION':
       return {
@@ -247,7 +240,7 @@ function nextHotfixTestReleaseStep({ workflow, verifier }) {
   return { next: 'HOTFIX_TEST_RELEASE', role: null, action: 'release_test_hotfix' };
 }
 
-function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateApproved, workflow = {} }) {
+function nextStepLean({ state, enabledRoles, humanGateApproved, workflow = {} }) {
   const has = (role) => enabledRoles.includes(role);
   const planner = has('lean-planner') ? 'lean-planner' : null;
   const planReviewer = has('lean-plan-reviewer') ? 'lean-plan-reviewer' : null;
@@ -280,19 +273,10 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       return { next: 'CONSOLIDATED_REVIEW', role: reviewer, action: 'review_candidate' };
     }
   }
-  // A blocked closure goes back to repair like a blocked consolidated Review;
-  // only repeated closures stop for a human.
+  // A blocked closure goes back to repair like a blocked consolidated Review.
   if (state === 'REVIEW_CLOSURE_BLOCKED') {
-    if (developer && closureAttempts < thresholds.review_revision) return { next: 'REVIEW_FIXING', role: developer, action: 'fix_review' };
+    if (developer) return { next: 'REVIEW_FIXING', role: developer, action: 'fix_review' };
     return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'review', stop: true };
-  }
-  if (state === 'TEST_VERIFY_FAILED') {
-    for (const [bug, attempts] of Object.entries(counters.fix_per_bug || {})) {
-      // The first failure opens the first repair, just as in Hotfix.
-      if (attempts > thresholds.fix_per_bug) {
-        return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'fix', bug, stop: true };
-      }
-    }
   }
 
   switch (state) {
@@ -430,8 +414,8 @@ function nextStepLean({ state, counters, thresholds, enabledRoles, humanGateAppr
       if (reviewCarried) return { next: 'CANDIDATE_READY', role: null, action: 'continue_to_test' };
       return { next: 'GATEWAY_B_DELTA_REVIEW', role: reviewer, action: 'review_gateway_b_delta' };
     case 'GATEWAY_B_DELTA_REVIEW_BLOCKED':
-      // Like a blocked closure: repair again, and stop only after repeated blocks.
-      if (developer && gatewayBDeltaAttempts < thresholds.review_revision) return { next: 'GATEWAY_B_FIXING', role: developer, action: 'fix_review' };
+      // Like a blocked closure: repair again.
+      if (developer) return { next: 'GATEWAY_B_FIXING', role: developer, action: 'fix_review' };
       return { next: 'HUMAN_INTERVENTION', role: null, action: 'await_human', circuitBreaker: 'gateway_b_review', stop: true };
     case 'BASE_MERGING':
       if (workflow.base_release?.status === 'succeeded') {

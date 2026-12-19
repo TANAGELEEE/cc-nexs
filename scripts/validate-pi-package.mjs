@@ -202,7 +202,7 @@ for (const marker of ['Deterministic Lean/Hotfix Control', 'verify-local <featur
   if (!localVerifySkill.includes(marker)) fail(`cc-nexs-verify-local: missing local verification contract ${marker}`);
 }
 const hotfixRunRule = readFileSync(join(root, 'packages/core/rules/run-hotfix.md'), 'utf8');
-for (const marker of ['one delta Review', 'revise-hotfix', 'invalidates current evidence and approval', 'key, branch and history']) {
+for (const marker of ['blocked delta Review returns to repair', 'revise-hotfix', 'invalidates current evidence and approval', 'key, branch and history']) {
   if (!hotfixRunRule.includes(marker)) fail(`run-hotfix.md: missing bound-scope recovery contract ${marker}`);
 }
 

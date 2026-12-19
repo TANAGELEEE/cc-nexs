@@ -501,7 +501,7 @@ test('V4 · deferred checks are taken from the latest local attempt on the curre
   f.verify(a);
 });
 
-test('S1 · the configured repair is allowed once, then another failure stops', t => {
+test('S1 · repeated test failures keep returning to repair without a human stop', t => {
   const f = fixture(t, { config: { thresholds: { fix_per_bug: 1 } } });
   f.local();
   assert.equal(f.rejectTV(f.deploy()).route.next.action, 'fix_test');
@@ -509,9 +509,10 @@ test('S1 · the configured repair is allowed once, then another failure stops', 
   f.commit('retry');
   f.local();
   const second = f.rejectTV(f.deploy());
-  assert.equal(second.route.next.circuitBreaker, 'fix');
+  assert.equal(second.route.next.action, 'fix_test');
+  assert.equal(second.route.next.circuitBreaker, undefined);
   assert.deepEqual(f.ledger().counters.fix_per_bug, { 'TV-001': 2 });
-  assert.throws(() => f.step('TEST_VERIFY_FAILED', 'TEST_FIXING'), /circuit breaker/);
+  f.step('TEST_VERIFY_FAILED', 'TEST_FIXING');
 });
 
 test('A4 · Skipping a blocked plan cannot turn it into an automatic approval', t => {
