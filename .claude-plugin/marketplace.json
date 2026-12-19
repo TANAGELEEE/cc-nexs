@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "cc-nexs: Lean 与 Hotfix 交付流程，按风险审查，部署后验证真实用户场景，经审批合并。",
-    "version": "0.21.8"
+    "version": "0.21.9"
   },
   "plugins": [
     {
       "name": "cc-nexs",
       "description": "Lean and Hotfix delivery with scoped worktrees, risk-based review, independent test acceptance and approved base integration.",
-      "version": "0.21.8",
+      "version": "0.21.9",
       "author": {
         "name": "cc-nexs"
       },

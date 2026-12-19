@@ -4,6 +4,22 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.9] - 2026-12-20
+
+### Fixed
+
+- Keep in-flight test releases with the receipt controller across ordinary and authorized transitions. Older tasks with failed local checks can collect the pending deployment receipt and return to repair.
+- Resume interrupted integrations from the same temporary worktree. Preserve merge conflicts and unrecognized local changes. Reject missing integration commits before contacting the driver.
+- Recover a stale release lock after confirming that its owner on the same machine has exited.
+- Apply the unchanged-candidate guard only to recovered repairs. Record recovery authorization in the same write as the transition.
+- Bind plan reviews to the scope handed to the Reviewer and preserve the return to planning after a correction.
+- Accept existing approvals for authorization gaps recorded under the previous exception label while checking the original evidence.
+- Validate each outstanding panel request, including different requests for the same check. Show each request once and distinguish sign-in and outage requests from test setup.
+
+### Changed
+
+- Align the Reviewer instructions and workflow guides with repeated repair rounds and document both test exception categories.
+
 ## [0.21.8] - 2026-12-20
 
 ### Fixed
