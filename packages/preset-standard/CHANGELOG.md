@@ -4,6 +4,16 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.21.10] - 2026-12-20
+
+### Added
+
+- `release-test --abandon --authorization-evidence` ends a test release that no receipt can settle, with the user's go-ahead. The attempt is kept as a failure, so a retry or a repair follows. A live controller still refuses it.
+
+### Fixed
+
+- Describe a blocked delta Review as another repair round in the workflow guide.
+
 ## [0.21.9] - 2026-12-20
 
 ### Fixed
