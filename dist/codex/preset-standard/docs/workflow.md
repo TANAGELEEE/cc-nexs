@@ -32,7 +32,7 @@ init -> plan (Planner draft or user --from) -> high/critical: independent plan r
 ```
 The Planner owns `requirements.md` and the approval scope in `plan.md`. Each AC needs a task and evidence in LV, TV or both. The plan overall needs both local checks and a real deployed journey. Gateway A binds both documents, risk, lane and `test_delivery.<repo>`. Only low and medium risk can use fast-track. A low/medium plan can record a skipped plan review. High/critical plans need an independent fact check with at most one revision. Take unresolved findings to Gateway A.
 
-Review uses the cumulative candidate diff against the assigned base. A reviewer reporting P0/P1 triggers an independent Judge rerun. A Lean repair can carry the Review if all blocking IDs have passing checks and its delta touches no sensitive paths. A blocked delta requires human intervention.
+Review uses the cumulative candidate diff against the assigned base. A reviewer reporting P0/P1 triggers an independent Judge rerun. A Lean repair can carry the Review if all blocking IDs have passing checks and its delta touches no sensitive paths. A blocked delta returns to the Developer for another repair.
 
 At Gateway B, evidence requests leave the candidate intact. Implementation requests require local regression, any required delta Review and a fresh test attempt. New scope or acceptance criteria go back to the Planner and Gateway A.
 
