@@ -4,6 +4,17 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-20
+
+### Changed
+
+- `approve-plan` approves a UI plan's recommended draft (`design_choice`) without `--design`. When given, `--design` must match it, and it is refused for a plan without a UI change. A change the human asks for at Gateway A, including another draft, goes back to the Planner and is presented again before approval.
+
+### Fixed
+
+- A Windows checkout with `core.autocrlf` no longer invalidates the Gateway A approval of an archived UI draft: text drafts are hashed with LF line endings, like `plan.md`.
+- Gateway A refuses symbolic links under `design/` and `design_current` paths that leave it, so every bound draft is hashed by its content.
+
 ## [0.22.0] - 2026-12-20
 
 ### Added
