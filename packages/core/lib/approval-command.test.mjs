@@ -1309,10 +1309,10 @@ test('a UI plan cannot reach Gateway A without current-state screenshots and 2-3
   writeUiPlan(fixture.docs, { current: '- design_current: none（新页面）' });
   writeFileSync(join(fixture.docs, 'design', 'B', 'mobile.png'), PNG);
   markPlanReviewed(fixture);
-  assert.throws(() => approve(), /needs the human's draft choice: pass --design B/);
-  assert.throws(() => approve({ design: 'A' }), /current B, given A/);
+  assert.throws(() => approve({ design: 'A' }), /--design A differs from plan\.md design_choice B/);
   assert.throws(() => approve({ auto: true, approver: null }), /ui_change is yes; the human chooses the draft/);
-  approve({ design: 'B' });
+  // Approving the plan approves its recommended draft; --design is optional.
+  approve();
   const approved = readProgressV2(fixture.progressFile);
   assert.equal(approved.state, 'PLAN_APPROVED');
   assert.equal(approved.gates.plan.binding.ui_change, 'yes');
@@ -1385,6 +1385,7 @@ test('a plan touching view files must declare a UI change or say why users see n
   assert.throws(approve, /ui_change is no but tasks touch view files \(web\/src\/pages\/Auth\.vue\)/);
   writeUiPlan(fixture.docs, { ui: 'no', current: null, paths: 'api/src/AuthService.java' });
   markPlanReviewed(fixture);
+  assert.throws(() => approveFeatureGate({ cwd: fixture.root, featureId: '33', gate: 'plan', approver: 'Owner', design: 'A' }), /--design applies only to a plan with ui_change: yes/);
   approve();
   assert.equal(readProgressV2(fixture.progressFile).state, 'PLAN_APPROVED');
 

@@ -83,8 +83,10 @@ export function approveFeatureGate({
     }
     binding.plan_review = { status: before.plan_review.status, rounds: before.plan_review.rounds, blocking_findings: before.plan_review.blocking_findings };
     if (auto) binding.auto_plan = assertAutoPlanEligible({ binding, progress: before, progressFile, approver });
-    else if (binding.ui_change === 'yes' && design !== binding.design?.choice) {
-      throw new Error(`[cc-nexs] Gateway A for a UI change needs the human's draft choice: pass --design ${binding.design?.choice || '<draft>'} when it matches plan.md design_choice, or have the Planner change design_choice first (current ${binding.design?.choice || '(none)'}, given ${design || '(none)'})`);
+    // Approving the plan approves its design_choice; --design only confirms it.
+    if (design && binding.ui_change !== 'yes') throw new Error('[cc-nexs] --design applies only to a plan with ui_change: yes');
+    if (design && design !== binding.design?.choice) {
+      throw new Error(`[cc-nexs] --design ${design} differs from plan.md design_choice ${binding.design?.choice || '(none)'}; have the Planner change design_choice and present the revised plan at Gateway A`);
     }
     if (!existing?.approved
       || existing?.binding?.combined_sha256 !== binding.combined_sha256
