@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The human-facing part of the approval scope: a plain-language summary and,
@@ -41,35 +41,51 @@ export function extractUiChange(scope) {
   return normalized;
 }
 
-// Sorted relative paths and content hashes of every file under design/.
-// Hidden files (.DS_Store) are ignored so that browsing the folder does not
-// invalidate an approval.
-export function designFiles(reqDir) {
+// Every entry under design/, sorted by code point so the order does not
+// depend on the machine's locale. Hidden files (.DS_Store) are ignored so that
+// browsing the folder does not invalidate an approval. Symbolic links are
+// listed, not followed: Gateway A rejects them, and one added later changes
+// the manifest.
+function designEntries(reqDir) {
   const root = join(reqDir, 'design');
-  if (!existsSync(root)) return [];
-  const files = [];
+  const top = lstatSync(root, { throwIfNoEntry: false });
+  if (!top) return [];
+  if (top.isSymbolicLink()) return [{ path: 'design', link: true }];
+  const entries = [];
   const walk = (dir, prefix) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const names = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of names) {
       if (entry.name.startsWith('.')) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) walk(join(dir, entry.name), rel);
-      else if (entry.isFile()) files.push(`design/${rel}`);
+      if (entry.isSymbolicLink()) entries.push({ path: `design/${rel}`, link: true });
+      else if (entry.isDirectory()) walk(join(dir, entry.name), rel);
+      else if (entry.isFile()) entries.push({ path: `design/${rel}`, link: false });
     }
   };
   walk(root, '');
-  return files;
+  return entries;
 }
 
+export function designFiles(reqDir) {
+  return designEntries(reqDir).map((entry) => entry.path);
+}
+
+// PNGs are hashed as they are. Other files are text (draft.html) and are
+// hashed with LF line endings, as plan.md is, because a Windows checkout with
+// core.autocrlf rewrites them.
 export function designManifest(reqDir) {
-  return designFiles(reqDir)
-    .map((path) => `${path} ${createHash('sha256').update(readFileSync(join(reqDir, path))).digest('hex')}`)
-    .join('\n');
+  return designEntries(reqDir).map(({ path, link }) => {
+    if (link) return `${path} -> ${readlinkSync(join(reqDir, path))}`;
+    const bytes = readFileSync(join(reqDir, path));
+    const content = bytes.subarray(0, 8).equals(PNG_SIGNATURE) ? bytes : Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+    return `${path} ${createHash('sha256').update(content).digest('hex')}`;
+  }).join('\n');
 }
 
 function designOptions(reqDir) {
   const root = join(reqDir, 'design');
   if (!existsSync(root)) return [];
-  return readdirSync(root).filter((name) => /^[A-Z]$/.test(name) && statSync(join(root, name)).isDirectory()).sort();
+  return readdirSync(root).filter((name) => /^[A-Z]$/.test(name) && statSync(join(root, name), { throwIfNoEntry: false })?.isDirectory()).sort();
 }
 
 function isPng(path) {
@@ -115,11 +131,13 @@ export function assertPlanDesignContract(reqDir, scope, taskPaths) {
       gaps.push(`ui_change is no but tasks touch view files (${views.join(', ')}); add \`- ui_change_reason: <why users see no layout or interaction change>\` or set ui_change: yes`);
     }
   }
+  const links = designEntries(reqDir).filter((entry) => entry.link).map((entry) => entry.path);
+  if (links.length) gaps.push(`design/ must hold real files, not symbolic links (${links.join(', ')})`);
   if (design.uiChange === 'yes') {
     if (!section(scope, DESIGN_HEADINGS)) gaps.push(`ui_change is yes but the "## ${DESIGN_HEADINGS[0]}" section is missing`);
     if (design.currentNote === null) gaps.push('design_current must list current-state screenshots under design/ or say `none` with the reason');
     for (const path of design.current || []) {
-      if (!path.startsWith('design/') || !isPng(join(reqDir, path))) gaps.push(`design_current ${path} is not a PNG under design/`);
+      if (!path.startsWith('design/') || path.split(/[\\/]/).includes('..') || !isPng(join(reqDir, path))) gaps.push(`design_current ${path} is not a PNG under design/`);
     }
     if (design.options.length < 2 || design.options.length > 3) {
       gaps.push(`ui_change is yes and needs 2-3 drafts as design/A, design/B[, design/C]; found ${design.options.length}`);

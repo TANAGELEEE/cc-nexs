@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -1338,6 +1338,44 @@ test('changing a draft or the chosen draft after Gateway A invalidates the appro
     if (change === 'added') writeDraft(fixture.docs, 'C');
     assert.throws(() => assertPlanApprovalCurrent(progress, fixture.docs), /changed after Gateway A/, change);
   }
+});
+
+test('a Windows checkout of the drafts keeps the approval', () => {
+  const fixture = createFeature({ id: '35', state: 'PLAN_PENDING_HUMAN' });
+  writeUiPlan(fixture.docs, { current: '- design_current: none（新页面）' });
+  writeDraft(fixture.docs, 'A');
+  writeDraft(fixture.docs, 'B');
+  writeFileSync(join(fixture.docs, 'design', 'B', 'draft.html'), '<!doctype html>\n<title>B</title>\n');
+  markPlanReviewed(fixture);
+  approveFeatureGate({ cwd: fixture.root, featureId: '35', gate: 'plan', approver: 'Owner', design: 'B' });
+  const progress = readProgressV2(fixture.progressFile);
+  // git core.autocrlf rewrites text files on checkout; PNGs stay binary.
+  writeFileSync(join(fixture.docs, 'design', 'B', 'draft.html'), '<!doctype html>\r\n<title>B</title>\r\n');
+  assert.doesNotThrow(() => assertPlanApprovalCurrent(progress, fixture.docs));
+  writeFileSync(join(fixture.docs, 'design', 'B', 'draft.html'), '<!doctype html>\r\n<title>B v2</title>\r\n');
+  assert.throws(() => assertPlanApprovalCurrent(progress, fixture.docs), /changed after Gateway A/);
+});
+
+test('drafts must be real files under design/', () => {
+  const fixture = createFeature({ id: '36', state: 'PLAN_PENDING_HUMAN' });
+  const approve = () => approveFeatureGate({ cwd: fixture.root, featureId: '36', gate: 'plan', approver: 'Owner' });
+  const outside = join(fixture.root, 'outside');
+  writeDraft(outside, 'B');
+  writeFileSync(join(outside, 'current.png'), PNG);
+  const escape = `design/${relative(join(fixture.docs, 'design'), join(outside, 'current.png')).replace(/\\/g, '/')}`;
+  assert.ok(existsSync(join(fixture.docs, escape)));
+  writeUiPlan(fixture.docs, { current: `- design_current: ${escape}` });
+  writeDraft(fixture.docs, 'A');
+  // A linked draft would not be hashed by its content, so it could change after approval.
+  symlinkSync(join(outside, 'design', 'B'), join(fixture.docs, 'design', 'B'), 'junction');
+  markPlanReviewed(fixture);
+  assert.throws(approve, /not symbolic links \(design\/B\); design_current design\/\.\.\/[^ ]*outside\/current\.png is not a PNG under design\//);
+
+  rmSync(join(fixture.docs, 'design', 'B'));
+  writeDraft(fixture.docs, 'B');
+  writeUiPlan(fixture.docs, { ui: 'no', current: null, paths: 'api/src/AuthService.java' });
+  markPlanReviewed(fixture);
+  assert.throws(approve, /ui_change is no but design\/ holds drafts/);
 });
 
 test('a plan touching view files must declare a UI change or say why users see none', () => {
