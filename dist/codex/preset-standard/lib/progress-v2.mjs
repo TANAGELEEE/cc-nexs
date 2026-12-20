@@ -324,6 +324,7 @@ export function completeTestRelease(file, {
   environmentRevisionProof = null,
   reason = '',
   actor = 'release-controller',
+  authorizationEvidence = null,
   expectedRevision = null,
 } = {}) {
   const allowed = new Set(['awaiting_receipt', 'deploying', 'merge_conflict', 'configuration_blocked', 'succeeded', 'failed', 'deployed_needs_manual_verification']);
@@ -375,7 +376,7 @@ export function completeTestRelease(file, {
   testDelivery.status = status;
   appendMutationEvent(progress, {
     type: `delivery.test.${status}`, actor,
-    data: { attempt: attemptId, ...(pipeline && { pipeline }), ...(deployment && { deployment }), ...(environmentRevision && { environment_revision: environmentRevision }), ...(reason && { reason }) },
+    data: { attempt: attemptId, ...(pipeline && { pipeline }), ...(deployment && { deployment }), ...(environmentRevision && { environment_revision: environmentRevision }), ...(reason && { reason }), ...(authorizationEvidence && { authorization_evidence: authorizationEvidence }) },
   });
   writeProgressV2(file, progress);
   return progress;

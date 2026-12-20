@@ -2,7 +2,7 @@
 description: "Integrate final feature candidates into test, run the project release driver, then hand deployed evidence to the black-box Verifier."
 disable-model-invocation: true
 allowed-tools: "Read, Bash, Skill, Task, mcp__chrome-devtools__*"
-argument-hint: "<feature-id> [--resume [--wait[=<minutes>]] | --retry | --dry-run] [--hotfix]"
+argument-hint: "<feature-id> [--resume [--wait[=<minutes>]] | --retry | --dry-run | --abandon --authorization-evidence <text>] [--hotfix]"
 ---
 
 # /cc-nexs:release-test
@@ -27,6 +27,7 @@ After delivery preflight succeeds, resolve the packaged CLI and run:
 
 ```text
 node <plugin-root>/lib/cc-nexs-cli.mjs release-test <feature-id> [--resume [--wait[=<minutes>]] | --retry | --dry-run] [--hotfix]
+node <plugin-root>/lib/cc-nexs-cli.mjs release-test <feature-id> --abandon --authorization-evidence <text> [--reason <text>]
 ```
 
 The controller freezes every candidate SHA and holds a per-feature controller lock. It integrates only `deploy` candidates into the latest `origin/<test_branch>` in temporary worktrees with normal non-force pushes; local candidates remain part of the attempt fingerprint and expose their exact clean worktree for the post-deploy Web harness. It then invokes the structured project release driver with the backward-compatible `operation=release_test` start request and records immutable integration evidence in progress.json.
@@ -56,6 +57,8 @@ The same driver receives `operation=release_test_status` plus the previous attem
 A driver timeout or missing authenticated CI receipt records `awaiting_receipt`, not a product failure. `--resume` can also recover a legacy failed attempt with complete integration evidence and no product verification failure: it preserves the old reason in recovery history, queries `release_test_status` for that same attempt, and validates pipeline/environment revision before accepting success. It does not start a new deployment.
 
 If a terminal driver failure has moved the workflow to `TEST_RELEASE_BLOCKED` or `HOTFIX_TEST_RELEASE_BLOCKED`, an explicit `--retry` reopens the release state and creates a new attempt. It never retries a still-`deploying` pipeline; that path must use `--resume`.
+
+While an attempt is in flight, every state change waits for it. If no receipt can ever settle it (the pipeline was deleted, or CI finished without deploying this integration and no later pipeline contains it), stop and tell the user. With their go-ahead, `--abandon --authorization-evidence "<their words>"` records the attempt as failed with that evidence and keeps it in history. Then `--retry` deploys again, or `advance --recover` returns the candidate for repair. A live controller's lock refuses the abandon. Abandon only from the release state; an older controller that left it returns first with an authorized `advance --recover`.
 
 Only after deployment success does the parent check URLs, allowed hosts, browser/login, and environment-specific behavior. After completing available checks, record genuine human blockers with `record-test-verification <id> --attempt <attempt> --manual-required --evidence-json` using the `human_input_required` fields in `commands/run.md`. Preserve the deployment in the recoverable manual verification state. A real product failure follows the normal test-fix path.
 

@@ -28,6 +28,7 @@ import {
   writeProgressV2,
 } from './progress-v2.mjs';
 import { resolveFeatureProgress } from './approval-command.mjs';
+import { TEST_RELEASE_IN_FLIGHT } from './state-machine.mjs';
 import { assertRuntimeCompatible, runtimeIdentity } from './runtime-identity.mjs';
 
 const DRIVER_STATUSES = new Set(['awaiting_receipt', 'pending', 'succeeded', 'failed', 'configuration_blocked', 'deployed_needs_manual_verification']);
@@ -340,6 +341,32 @@ export function runTestRelease({
   } finally {
     releaseLock();
   }
+}
+
+// A receipt that can never arrive (a deleted pipeline, a hung CI) would hold
+// the task in its release state forever. Only the user can give it up. The
+// attempt stays in history as a failure, so --retry or a recovery follows.
+export function abandonTestRelease({ cwd = process.cwd(), featureId, progressPath = null, reason = '', authorizationEvidence = '' } = {}) {
+  const evidence = String(authorizationEvidence || '').trim();
+  if (!evidence) throw new Error('[cc-nexs] release-test --abandon requires --authorization-evidence from the user');
+  const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
+  const unlock = acquireTestReleaseLock(progressFile, { allowStaleRecovery: true });
+  try {
+    const progress = readProgressV2(progressFile);
+    const release = progress.mode === 'hotfix' ? 'HOTFIX_TEST_RELEASE' : 'TEST_RELEASE';
+    const attempt = progress.delivery?.test?.attempts?.at(-1);
+    if (!TEST_RELEASE_IN_FLIGHT.includes(progress.delivery?.test?.status) || attempt?.status !== progress.delivery.test.status) {
+      throw new Error('[cc-nexs] --abandon requires a test release in flight');
+    }
+    if (progress.state !== release) {
+      throw new Error(`[cc-nexs] --abandon requires ${release}; return there with advance --recover --authorization-evidence first`);
+    }
+    const updated = completeTestRelease(progressFile, {
+      attemptId: attempt.id, status: 'failed', reason: `abandoned: ${String(reason).trim() || evidence}`,
+      actor: 'user', authorizationEvidence: evidence, expectedRevision: progress.revision,
+    });
+    return { kind: 'test-release', abandoned: true, attempt: updated.delivery.test.attempts.at(-1), feature: progress.feature, progressFile };
+  } finally { unlock(); }
 }
 
 function resumeTestRelease(context) {

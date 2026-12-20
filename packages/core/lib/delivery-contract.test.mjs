@@ -617,6 +617,30 @@ test('S7 · recovery and sync reclaim only a dead local controller lock', t => {
   assert.equal(f.call('sync-base').state, 'LOCAL_VERIFYING');
 });
 
+test('S8 · only the user can abandon a deployment whose receipt never arrives, and a live controller keeps it', async t => {
+  const f = fixture(t);
+  f.local();
+  const driver = join(f.cwd, 'fixture.mjs');
+  const succeeded = read(driver);
+  writeFileSync(driver, succeeded.replace("status:'succeeded'", "status:'pending'"));
+  const attempt = f.deploy();
+  assert.throws(() => f.call('release-test', '--abandon'), /requires --authorization-evidence/);
+  assert.throws(() => f.call('release-test', '--abandon', '--resume', '--authorization-evidence', 'user: drop it'), /cannot be combined/);
+  const { acquireTestReleaseLock } = await import('./test-release.mjs');
+  const unlock = acquireTestReleaseLock(f.call('status').progressFile);
+  try {
+    assert.throws(() => f.call('release-test', '--abandon', '--authorization-evidence', 'user: drop it'), /another test release controller/);
+  } finally { unlock(); }
+  const abandoned = f.call('release-test', '--abandon', '--authorization-evidence', 'user: pipeline was deleted', '--reason', 'no receipt');
+  assert.deepEqual([abandoned.attempt.id, abandoned.attempt.status], [attempt.id, 'failed']);
+  assert.equal(f.ledger().events.at(-1).data.authorization_evidence, 'user: pipeline was deleted');
+  assert.throws(() => f.call('release-test', '--abandon', '--authorization-evidence', 'user: again'), /requires a test release in flight/);
+  writeFileSync(driver, succeeded);
+  const retried = f.call('release-test', '--retry').attempt;
+  assert.notEqual(retried.id, attempt.id);
+  assert.equal(retried.status, 'succeeded');
+});
+
 test('A6 · the Planner can finish a correction while Review is active and a stale result cannot bind the revised plan', t => {
   const f = fixture(t, { phase: 'planning' });
   const original = read(f.plan).replace('risk_tier: low', 'risk_tier: high').replace('delivery_lane: fast-track', 'delivery_lane: standard');

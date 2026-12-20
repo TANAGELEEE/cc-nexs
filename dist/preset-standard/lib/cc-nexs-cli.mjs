@@ -25,7 +25,7 @@ import { recordLeanPlanReview, recordLeanReview } from './review-control.mjs';
 import { requestReleaseChanges } from './release-change-command.mjs';
 import { renderLeanPlan } from './plan-render.mjs';
 import { requestPlanAmendment, reviewPlanAmendment } from './plan-amendment.mjs';
-import { runTestRelease, waitForTestRelease } from './test-release.mjs';
+import { abandonTestRelease, runTestRelease, waitForTestRelease } from './test-release.mjs';
 import { recordEnvironmentVerification, verifyPanelStatus } from './test-verification-control.mjs';
 import { migrateFeatureConfig } from './feature-config.mjs';
 import { commitTaskCandidate } from './candidate-commit.mjs';
@@ -103,6 +103,7 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
   if (command === 'revise-hotfix') return reviseHotfix({ cwd, ...parseLifecycleOptions(args, command) });
   if (command === 'release-test') {
     const { wait, waitMinutes, ...options } = parseReleaseOptions(args);
+    if (options.abandon) return abandonTestRelease({ cwd, ...options });
     return wait ? waitForTestRelease({ cwd, ...options, ...(waitMinutes && { waitMinutes }) }) : runTestRelease({ cwd, ...options });
   }
   if (command === 'resolve-test-conflict') return resolveTestConflict({ cwd, ...parseFeatureOptions(args) });
@@ -557,12 +558,18 @@ function parseReleaseChangeOptions(args) {
 function parseReleaseOptions(args) {
   const positional = [];
   const options = { featureId: null, progressPath: null, retry: false, resume: false, dryRun: false, hotfix: false, capabilityAttested: false };
+  const abandon = { abandon: false, authorizationEvidence: null, reason: null };
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === '--progress') options.progressPath = requireValue(args, ++index, token);
     else if (token.startsWith('--progress=')) options.progressPath = token.slice('--progress='.length);
     else if (token === '--retry') options.retry = true;
     else if (token === '--resume') options.resume = true;
+    else if (token === '--abandon') abandon.abandon = true;
+    else if (token === '--authorization-evidence') abandon.authorizationEvidence = requireValue(args, ++index, token);
+    else if (token.startsWith('--authorization-evidence=')) abandon.authorizationEvidence = token.slice('--authorization-evidence='.length);
+    else if (token === '--reason') abandon.reason = requireValue(args, ++index, token);
+    else if (token.startsWith('--reason=')) abandon.reason = token.slice('--reason='.length);
     else if (token === '--dry-run') options.dryRun = true;
     else if (token === '--hotfix') options.hotfix = true;
     else if (token === '--capability-attested') options.capabilityAttested = true;
@@ -580,6 +587,11 @@ function parseReleaseOptions(args) {
   if (options.resume && options.retry) throw new Error('--resume and --retry are mutually exclusive');
   if (options.wait && !options.resume) throw new Error('--wait polls an existing attempt; use it with --resume');
   if (positional.length > 1) throw new Error(`unexpected arguments: ${positional.slice(1).join(' ')}`);
+  if (abandon.abandon) {
+    if (options.resume || options.retry || options.wait || options.dryRun) throw new Error('--abandon cannot be combined with --resume, --retry, --wait or --dry-run');
+    return { featureId: options.featureId, progressPath: options.progressPath, ...abandon };
+  }
+  if (abandon.authorizationEvidence !== null || abandon.reason !== null) throw new Error('--authorization-evidence and --reason are used with --abandon');
   return options;
 }
 
@@ -903,6 +915,12 @@ function printResult(result) {
     console.log(`Progress: ${result.progressFile}`);
     return;
   }
+  if (result.kind === 'test-release' && result.abandoned) {
+    console.log(`cc-nexs test release abandoned: attempt ${result.attempt.id} recorded as failed`);
+    console.log('Next: release-test --retry (add --hotfix in Hotfix mode) deploys again, or advance --recover returns the candidate for repair');
+    console.log(`Progress: ${result.progressFile}`);
+    return;
+  }
   if (result.kind === 'test-release') {
     const status = result.dryRun ? 'preflight passed' : result.attempt?.status || 'unknown';
     console.log(`cc-nexs test release ${status}`);
@@ -963,6 +981,7 @@ function printUsage() {
   console.error('  cc-nexs approve-release <feature-id> [--approver <name>] [--progress <path>]');
   console.error('    [--test-exception --authorization-evidence <text> --reason <text> --environment-evidence <text> --rollback-evidence <text>]');
   console.error('  cc-nexs release-test <feature-id> [--resume [--wait[=<minutes>]] | --retry] [--dry-run] [--hotfix] [--progress <path>]');
+  console.error('  cc-nexs release-test <feature-id> --abandon --authorization-evidence <text> [--reason <text>] [--progress <path>]');
   console.error('  Evidence controls verify-local, record-review and record-test-verification accept --advance [--no-auto-test-release]');
   console.error('  cc-nexs verify-local <feature-id> [--preflight|--passed|--failed|--deferred-to-test --evidence-json <json>] [--progress <path>]');
   console.error('  cc-nexs record-review <feature-id> --document-findings [--not-reproduced <finding-id>]... [--closure|--gateway-b-delta] [--progress <path>]');
