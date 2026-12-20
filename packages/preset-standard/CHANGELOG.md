@@ -4,6 +4,18 @@ All notable changes to cc-nexs will be documented here.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-20
+
+### Added
+
+- `/cc-nexs:render-plan` writes a page for the human at Gateway A: the plan's plain-language summary and, for a UI change, the current screenshots and two or three drafts at desktop and mobile width with the recommendation, linking the full `plan.md`.
+- Plans declare `ui_change` by an explicit rule. A UI change keeps its drafts under `design/`; Gateway A hashes them with the plan, so a changed draft, screenshot or choice needs a fresh approval. `approve-plan --design <letter>` records the human's choice, and `finalize-docs` archives `design/` with the plan.
+- Developers build the chosen draft and Verifiers compare the delivered page with its screenshots. A Hotfix that changes layout or interaction notes before and after screenshots.
+
+### Changed
+
+- Gateway A refuses a plan without the plain-language summary or a `ui_change` line, and `--auto-plan` never approves a UI change. Plans already approved keep their binding.
+
 ## [0.21.10] - 2026-12-20
 
 ### Added
