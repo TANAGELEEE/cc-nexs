@@ -6,12 +6,15 @@ import { readProgressV2 } from './progress-v2.mjs';
 
 const CODEX_COMMAND = /(?:^|[;&|]\s*)(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*codex(?:\s|$)/;
 
+// The Planner's UI drafts and screenshots, bound by Gateway A.
+const DESIGN_FILE = /(^|\/)design\/(?:current[^/]*\.png|[A-C]\/(?:draft\.html|desktop\.png|mobile\.png))$/;
+
 const DEFAULT_RULES = {
   'lean-planner': {
-    allowWritePaths: [/(^|\/)(?:requirements|plan)\.md$/],
+    allowWritePaths: [/(^|\/)(?:requirements|plan)\.md$/, DESIGN_FILE],
     forbidWritePaths: [/(^|\/)src\//, /(^|\/)progress\.(?:md|json)$/],
     forbidCommands: [CODEX_COMMAND, /\bgit\s+(?:add|commit|push|merge|rebase|checkout|switch|branch)\b/],
-    message: 'Lean Planner: may write requirements/plan only, never code, progress, or Git state',
+    message: 'Lean Planner: may write requirements, plan and design/ drafts only, never code, progress, or Git state',
   },
   'lean-plan-reviewer': {
     allowWritePaths: [/(^|\/)plan\.md$/],
@@ -20,8 +23,8 @@ const DEFAULT_RULES = {
     message: 'Lean Plan Reviewer: read requirements, plan, and source; write only the plan review section',
   },
   'lean-developer': {
-    forbidWritePaths: [/(^|\/)requirements\.md$/, /(^|\/)progress\.(?:md|json)$/],
-    message: 'Lean Developer: cannot edit requirements or progress',
+    forbidWritePaths: [/(^|\/)requirements\.md$/, /(^|\/)progress\.(?:md|json)$/, DESIGN_FILE],
+    message: 'Lean Developer: cannot edit requirements, progress or approved design drafts',
   },
   'lean-reviewer': {
     allowWritePaths: [/(^|\/)plan\.md$/],

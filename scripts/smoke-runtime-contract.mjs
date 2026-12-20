@@ -120,6 +120,9 @@ async function exerciseLeanDelivery({ id, slug }) {
   writeFileSync(task.document, '| AC-001 | Store a value |\n| AC-002 | Read it from test |\n');
   writeFileSync(join(dir, 'plan.md'), [
     '<!-- APPROVAL-SCOPE START -->',
+    '## 给人看的说明',
+    'The published value can be read back in test.',
+    '- ui_change: no',
     '- risk_tier: low',
     '- delivery_lane: fast-track',
     '- test_delivery.api: deploy',

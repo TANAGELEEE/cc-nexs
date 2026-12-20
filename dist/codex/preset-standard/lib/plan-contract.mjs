@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { extractLocalVerificationChecks } from './local-evidence.mjs';
 import { extractPlanRiskTier, normalizeRiskTier } from './model-routing.mjs';
+import { designManifest, planDesign } from './plan-design.mjs';
 
 const START = '<!-- APPROVAL-SCOPE START -->';
 const END = '<!-- APPROVAL-SCOPE END -->';
@@ -202,16 +203,22 @@ export function planApprovalBinding(reqDir, { requireRiskTier = false, requireDe
   if (deliveryLane === 'fast-track' && !['low', 'medium'].includes(riskTier)) {
     throw new Error('[cc-nexs] fast-track delivery requires low or medium risk_tier');
   }
+  // Drafts and screenshots under design/ are part of what the human approves.
+  // A plan without design/ keeps its pre-existing hash.
+  const manifest = designManifest(reqDir);
+  const design = planDesign(reqDir, approvalScope);
   return {
     requirements_sha256: digest(requirements),
     plan_scope_sha256: digest(approvalScope),
-    combined_sha256: digest(`${requirements}\n${approvalScope}`),
+    combined_sha256: digest(`${requirements}\n${approvalScope}${manifest ? `\n${manifest}` : ''}`),
     review_scope_sha256: planReviewScopeDigest(requirements, approvalScope),
     risk_tier: riskTier,
     delivery_lane: deliveryLane || (requireRiskTier ? 'standard' : null),
     delivery_contract_version: deliveryLane ? 1 : 0,
     test_delivery: testDelivery,
     ...(derivedBinding && { derived_binding: derivedBinding }),
+    ...(design.uiChange && { ui_change: design.uiChange }),
+    ...(manifest && { design: { choice: design.choice, manifest_sha256: digest(manifest) } }),
   };
 }
 

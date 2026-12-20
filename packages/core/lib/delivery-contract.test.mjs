@@ -223,6 +223,9 @@ function fixture(t, opts = {}) {
     plan,
     [
       '<!-- APPROVAL-SCOPE START -->',
+      '## 给人看的说明',
+      'The saved result can be read back from test.',
+      '- ui_change: no',
       '- risk_tier: low',
       '- delivery_lane: fast-track',
       '- test_delivery.api: deploy',

@@ -9,7 +9,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { transitionState } from './progress-io.mjs';
 import { approveProgressGate, assertTestAttemptNotInvalidated, readProgressV2 } from './progress-v2.mjs';
 import { resolveHotfixDocument } from './hotfix-contract.mjs';
-import { assertRequirementTraceability, extractApprovalScope, planApprovalBinding, sensitivePlanPaths } from './plan-contract.mjs';
+import { assertRequirementTraceability, extractApprovalScope, planApprovalBinding, planTasks, sensitivePlanPaths } from './plan-contract.mjs';
+import { assertPlanDesignContract } from './plan-design.mjs';
 import { assertRecordedLocalVerification, extractLocalVerificationChecks } from './local-evidence.mjs';
 import { syncHotfixChangeStatuses, syncPlanChangeStatuses } from './release-change-docs.mjs';
 import { loadWorkspaceConfig } from './config-loader.mjs';
@@ -31,9 +32,11 @@ export function approveFeatureGate({
   progressPath = null,
   testException = null,
   auto = false,
+  design = null,
 } = {}) {
   if (!featureId) throw new Error('feature id is required');
   if (auto && gate !== 'plan') throw new Error('--auto is only valid for the plan gate');
+  if (design && gate !== 'plan') throw new Error('--design is only valid for the plan gate');
   if (!GATES.has(gate)) throw new Error(`unsupported gate: ${gate || '(missing)'}`);
 
   const progressFile = resolveFeatureProgress({ cwd, featureId, progressPath });
@@ -80,6 +83,9 @@ export function approveFeatureGate({
     }
     binding.plan_review = { status: before.plan_review.status, rounds: before.plan_review.rounds, blocking_findings: before.plan_review.blocking_findings };
     if (auto) binding.auto_plan = assertAutoPlanEligible({ binding, progress: before, progressFile, approver });
+    else if (binding.ui_change === 'yes' && design !== binding.design?.choice) {
+      throw new Error(`[cc-nexs] Gateway A for a UI change needs the human's draft choice: pass --design ${binding.design?.choice || '<draft>'} when it matches plan.md design_choice, or have the Planner change design_choice first (current ${binding.design?.choice || '(none)'}, given ${design || '(none)'})`);
+    }
     if (!existing?.approved
       || existing?.binding?.combined_sha256 !== binding.combined_sha256
       || existing?.binding?.delivery_contract_version !== binding.delivery_contract_version
@@ -180,6 +186,7 @@ function assertAutoPlanEligible({ binding, progress, progressFile, approver }) {
     reasons.push(`config.json is unreadable: ${error.message}`);
   }
   if (config.auto_plan !== true) reasons.push('config.json auto_plan is not true (set by /cc-nexs:init --auto-plan)');
+  if (binding.ui_change === 'yes') reasons.push('ui_change is yes; the human chooses the draft at Gateway A');
   if (binding.delivery_lane !== 'fast-track') reasons.push(`delivery_lane is ${binding.delivery_lane}, not fast-track`);
   if (!['low', 'medium'].includes(binding.risk_tier)) reasons.push(`risk_tier is ${binding.risk_tier}, not low or medium`);
   if (!['passed', 'skipped'].includes(progress.plan_review?.status)) reasons.push(`plan review is ${progress.plan_review?.status || 'missing'}`);
@@ -192,7 +199,7 @@ function assertAutoPlanEligible({ binding, progress, progressFile, approver }) {
   if (reasons.length > 0) {
     throw new Error(`[cc-nexs] plan is not eligible for --auto-plan; stop at Gateway A for human approval (${reasons.join('; ')})`);
   }
-  return { authorization: 'init --auto-plan', checked: ['fast-track', 'low/medium risk', 'plan review not blocked', 'no sensitive task paths'] };
+  return { authorization: 'init --auto-plan', checked: ['fast-track', 'low/medium risk', 'plan review not blocked', 'no sensitive task paths', 'no UI draft choice'] };
 }
 
 // The Gateway A checks that do not depend on the review disposition. The
@@ -205,6 +212,7 @@ export function assertGatewayAPlanContract({ progressFile, progress }) {
   assertRequirementTraceability(directory);
   const scope = extractApprovalScope(readFileSync(join(directory, 'plan.md'), 'utf8'));
   taskPaths(scope, Object.keys(binding.test_delivery), { strict: true });
+  assertPlanDesignContract(directory, scope, planTasks(scope).flatMap((task) => task.paths));
   return binding;
 }
 

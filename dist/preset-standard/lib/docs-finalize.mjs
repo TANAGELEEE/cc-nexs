@@ -13,6 +13,7 @@ import {
   promoteCandidateViaMergeRequest,
 } from './git-custodian.mjs';
 import { reclaimTaskArtifacts } from './worktree-reclaim.mjs';
+import { designFiles } from './plan-design.mjs';
 import { readProgressV2 } from './progress-v2.mjs';
 import { pendingPostRelease } from './workflow-snapshot.mjs';
 
@@ -119,7 +120,9 @@ function finalDocsPaths({ progress, progressFile, worktree }) {
   if (progress.mode === 'lean' && present.length !== names.length) {
     throw new Error(`[cc-nexs] final Lean docs require ${names.join(', ')}; missing ${names.filter((name) => !present.includes(name)).join(', ')}`);
   }
-  return present.map((name) => toGit(rel ? join(rel, name) : name));
+  // UI drafts and screenshots bound at Gateway A are kept with the plan.
+  const design = progress.mode === 'lean' ? designFiles(progressDir) : [];
+  return [...present, ...design].map((name) => toGit(rel ? join(rel, name) : name));
 }
 
 function refExists(repo, ref) {

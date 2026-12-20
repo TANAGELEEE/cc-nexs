@@ -81,7 +81,7 @@ Codex must write to exactly the same locations as Claude Code:
 
 | Flow | Required locations |
 | --- | --- |
-| `lean` | `requirements.md` and `plan.md` are the only authored documents; `config.json`, `progress.json`, and `progress.md` are control files; HTML is rendered to a local temporary directory only |
+| `lean` | `requirements.md`, `plan.md` and, for a UI change, the `design/` drafts and screenshots are the authored documents, all bound at Gateway A; `config.json`, `progress.json`, and `progress.md` are control files; the rendered plan HTML goes to a local temporary directory only |
 | `hotfix` | The assigned BUG document: related `doc/<id>.<slug>/bugs/BUG-<key>.md`, otherwise docs `hotfix/<key>/BUG-001.md`. Machine state/config remain in workspace `.cc-nexs/hotfixes/<key>/`; `progress.hotfix_document` locates the BUG. Legacy `hotfix.md` tasks remain resumable. |
 | `compound` | `docs/solutions/<topic>.md` plus `all-docs/doc/{id}.{slug}/compound-summary.md` |
 

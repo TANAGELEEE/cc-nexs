@@ -2,6 +2,51 @@
 
 <!-- APPROVAL-SCOPE START -->
 
+## Plain-language summary
+
+For a reader who does not read code; two minutes to read. Plain words, no T/LV/TV IDs, paths or commands. `/cc-nexs:render-plan` renders this section and the UI drafts as the Gateway A page.
+
+### The problem and what changes for users
+
+What happens today and what users will see after the change (before and after).
+
+### What changes and what does not
+
+Which pages, APIs and admin screens change, and which stay as they are.
+
+### Decisions for you
+
+Each decision with its options and a recommendation; write "None" if there are none.
+
+### Risks and cost
+
+One or two sentences, without technical detail.
+
+### How we will check it
+
+The scenarios exercised in the test environment.
+
+## UI drafts
+
+- ui_change: yes / no
+
+With `no`, delete the rest of this section. With `yes`, put the current-state screenshots and 2-3 drafts in the requirement's `design/` folder (`A/draft.html`, `A/desktop.png`, `A/mobile.png`, and the same for B and C) and fill in:
+
+- design_current: design/current-desktop.png, design/current-mobile.png
+- design_choice: B — why it is recommended
+
+### A — draft name
+
+- Idea:
+- Strengths:
+- Cost:
+
+### B — draft name
+
+- Idea:
+- Strengths:
+- Cost:
+
 ## Outcome, boundaries and design
 
 Describe the user goal, reuse, scope and non-goals. Include relevant contract, data and permission changes, rollback and any baseline evidence that informs a decision.

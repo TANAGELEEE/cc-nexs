@@ -169,6 +169,7 @@ export function runCcNexsCommand(argv, { cwd = process.cwd() } = {}) {
   const options = parseApprovalOptions(args);
   if (options.testException && gate !== 'release') throw new Error('--test-exception is only valid for approve-release');
   if (options.auto && gate !== 'plan') throw new Error('--auto is only valid for approve-plan');
+  if (options.design && gate !== 'plan') throw new Error('--design is only valid for approve-plan');
   return approveFeatureGate({ cwd, gate, ...options });
 }
 
@@ -605,7 +606,7 @@ export function splitCommandArguments(text = '') {
 
 function parseApprovalOptions(args) {
   const positional = [];
-  const options = { featureId: null, approver: null, progressPath: null, auto: false };
+  const options = { featureId: null, approver: null, progressPath: null, auto: false, design: null };
   const exceptionFields = { '--authorization-evidence': 'authorizationEvidence', '--reason': 'reason', '--environment-evidence': 'environmentEvidence', '--rollback-evidence': 'rollbackEvidence' };
   const exception = {};
   let exceptionRequested = false;
@@ -615,6 +616,8 @@ function parseApprovalOptions(args) {
     if (token === '--test-exception') exceptionRequested = true;
     else if (token === '--auto') options.auto = true;
     else if (exceptionFields[flag]) exception[exceptionFields[flag]] = token.includes('=') ? token.slice(token.indexOf('=') + 1) : requireValue(args, ++index, token);
+    else if (token === '--design') options.design = requireValue(args, ++index, token);
+    else if (token.startsWith('--design=')) options.design = token.slice('--design='.length);
     else if (token === '--approver') options.approver = requireValue(args, ++index, token);
     else if (token.startsWith('--approver=')) options.approver = token.slice('--approver='.length);
     else if (token === '--progress') options.progressPath = requireValue(args, ++index, token);
@@ -977,7 +980,7 @@ function printUsage() {
   console.error('  cc-nexs reconcile <feature-id> [--confirm <token>] [--progress <path>]');
   console.error('  cc-nexs switch-test-target --request <json-file>');
   console.error('  cc-nexs revise-hotfix <bug-key> --reason <text> --authorization-evidence <text> [--promote-lean] [--progress <path>]');
-  console.error('  cc-nexs approve-plan <feature-id> [--approver <name>] [--auto] [--progress <path>]');
+  console.error('  cc-nexs approve-plan <feature-id> [--approver <name>] [--auto] [--design <draft>] [--progress <path>]');
   console.error('  cc-nexs approve-release <feature-id> [--approver <name>] [--progress <path>]');
   console.error('    [--test-exception --authorization-evidence <text> --reason <text> --environment-evidence <text> --rollback-evidence <text>]');
   console.error('  cc-nexs release-test <feature-id> [--resume [--wait[=<minutes>]] | --retry] [--dry-run] [--hotfix] [--progress <path>]');

@@ -1,5 +1,5 @@
 ---
-description: "Render the Lean plan Markdown as a human-friendly temporary HTML page."
+description: "Render the Lean plan summary and UI drafts as a temporary HTML page for the human at Gateway A."
 disable-model-invocation: true
 allowed-tools: "Read, Bash"
 argument-hint: "[feature_id]"
@@ -15,4 +15,4 @@ Run the packaged deterministic renderer:
 node <plugin-root>/lib/cc-nexs-cli.mjs render-plan <feature-id>
 ```
 
-It writes HTML under the operating-system temporary directory and prints the absolute path. HTML is never committed or edited; `plan.md` remains the single plan source.
+It writes `index.html` and `plan-full.html` under the operating-system temporary directory and prints the absolute path of the page for the human. The page shows the approval scope's plain-language summary and, for `ui_change: yes`, the current-state screenshots and drafts from `design/` with the recommendation; it links to the full plan. A plan without the summary renders only the full plan. HTML is never committed or edited; `plan.md` and `design/` remain the plan source.

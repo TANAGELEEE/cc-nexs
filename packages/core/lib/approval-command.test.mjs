@@ -11,7 +11,7 @@ import { runCcNexsCommand } from './cc-nexs-cli.mjs';
 import { runBaseRelease } from './base-release.mjs';
 import { acquireTestReleaseLock } from './test-release.mjs';
 import { hotfixScopeBinding } from './hotfix-contract.mjs';
-import { planApprovalBinding } from './plan-contract.mjs';
+import { assertPlanApprovalCurrent, planApprovalBinding } from './plan-contract.mjs';
 import {
   appendMutationEvent,
   beginTestRelease,
@@ -25,6 +25,7 @@ import {
   writeProgressV2,
 } from './progress-v2.mjs';
 
+const HUMAN_SUMMARY = ['## 给人看的说明', '', 'The export finishes and the user downloads the file.', '', '- ui_change: no', ''];
 const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -73,6 +74,7 @@ function createFeature({ id = '01', mode = 'lean', state, worktree = false } = {
     writeFileSync(join(docs, 'plan.md'), [
       '# Plan',
       '<!-- APPROVAL-SCOPE START -->',
+      ...HUMAN_SUMMARY,
       '## Tasks',
       '| T-001 | AC-001 | api | candidate.txt |',
       '| Check | AC | Type | Command |',
@@ -148,6 +150,7 @@ function writeLeanPlan(docs, scopeLines) {
   writeFileSync(join(docs, 'plan.md'), [
     '# Plan',
     '<!-- APPROVAL-SCOPE START -->',
+    ...HUMAN_SUMMARY,
     ...scopeLines.flatMap(line => line.startsWith('| LV-')
       ? ['| Check | AC | Type | Command |', '|---|---|---|---|', line === '| LV-001 | AC-001 |' ? '| LV-001 | AC-001 | compile | node build.mjs |' : line, '']
       : [line]),
@@ -1243,4 +1246,113 @@ test('environment exception accepts CI-closed local deferrals but never unclosed
   assert.equal(approved.gates.release.approved, true);
   assert.equal(approved.delivery.test.attempts.at(-1).id, attempt.id);
   assert.equal(approved.delivery.test.status, 'deployed_needs_manual_verification');
+});
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+function writeUiPlan(docs, { current = '- design_current: design/current-desktop.png', choice = 'B', paths = 'web/src/pages/Auth.vue', ui = 'yes', extra = [] } = {}) {
+  writeFileSync(join(docs, 'plan.md'), [
+    '# Plan',
+    '<!-- APPROVAL-SCOPE START -->',
+    '## 给人看的说明',
+    '',
+    '授权页改成一步确认。',
+    '',
+    '## 界面草稿',
+    '',
+    `- ui_change: ${ui}`,
+    ...(current ? [current] : []),
+    `- design_choice: ${choice} — 步骤最少`,
+    ...extra,
+    '',
+    '### A — 两步向导',
+    '- 思路：分两步。',
+    '',
+    '### B — 单页确认',
+    '- 思路：一页完成。',
+    '',
+    '## Tasks',
+    `| T-001 | AC-001 | api | ${paths} |`,
+    '| Check | AC | Type | Command |',
+    '|---|---|---|---|',
+    '| LV-001 | AC-001 | compile | node build.mjs |',
+    '',
+    '| TV-001 | AC-001 |',
+    '- risk_tier: medium',
+    '- delivery_lane: fast-track',
+    '- test_delivery.api: deploy',
+    '<!-- APPROVAL-SCOPE END -->',
+    '',
+  ].join('\n'));
+}
+
+function writeDraft(docs, id) {
+  mkdirSync(join(docs, 'design', id), { recursive: true });
+  writeFileSync(join(docs, 'design', id, 'draft.html'), `<!doctype html><title>${id}</title>`);
+  writeFileSync(join(docs, 'design', id, 'desktop.png'), PNG);
+  writeFileSync(join(docs, 'design', id, 'mobile.png'), PNG);
+}
+
+test('a UI plan cannot reach Gateway A without current-state screenshots and 2-3 drafts', () => {
+  const fixture = createFeature({ id: '31', state: 'PLAN_PENDING_HUMAN' });
+  const approve = (options = {}) => approveFeatureGate({ cwd: fixture.root, featureId: '31', gate: 'plan', approver: 'Owner', ...options });
+  writeUiPlan(fixture.docs, { current: null });
+  writeDraft(fixture.docs, 'A');
+  assert.throws(() => approve({ design: 'B' }), /design_current must list current-state screenshots[\s\S]*needs 2-3 drafts[\s\S]*design_choice must name one of the drafts/);
+
+  writeUiPlan(fixture.docs);
+  writeDraft(fixture.docs, 'B');
+  rmSync(join(fixture.docs, 'design', 'B', 'mobile.png'));
+  assert.throws(() => approve({ design: 'B' }), /design_current design\/current-desktop\.png is not a PNG[\s\S]*design\/B\/mobile\.png is missing/);
+
+  // A new page has no current state; saying so is enough.
+  writeUiPlan(fixture.docs, { current: '- design_current: none（新页面）' });
+  writeFileSync(join(fixture.docs, 'design', 'B', 'mobile.png'), PNG);
+  markPlanReviewed(fixture);
+  assert.throws(() => approve(), /needs the human's draft choice: pass --design B/);
+  assert.throws(() => approve({ design: 'A' }), /current B, given A/);
+  assert.throws(() => approve({ auto: true, approver: null }), /ui_change is yes; the human chooses the draft/);
+  approve({ design: 'B' });
+  const approved = readProgressV2(fixture.progressFile);
+  assert.equal(approved.state, 'PLAN_APPROVED');
+  assert.equal(approved.gates.plan.binding.ui_change, 'yes');
+  assert.equal(approved.gates.plan.binding.design.choice, 'B');
+});
+
+test('changing a draft or the chosen draft after Gateway A invalidates the approval', () => {
+  for (const change of ['draft', 'choice', 'added']) {
+    const fixture = createFeature({ id: '32', state: 'PLAN_PENDING_HUMAN' });
+    writeUiPlan(fixture.docs);
+    writeDraft(fixture.docs, 'A');
+    writeDraft(fixture.docs, 'B');
+    writeFileSync(join(fixture.docs, 'design', 'current-desktop.png'), PNG);
+    markPlanReviewed(fixture);
+    approveFeatureGate({ cwd: fixture.root, featureId: '32', gate: 'plan', approver: 'Owner', design: 'B' });
+    const progress = readProgressV2(fixture.progressFile);
+    assert.doesNotThrow(() => assertPlanApprovalCurrent(progress, fixture.docs));
+    // Hidden files written by a file browser do not count as a change.
+    writeFileSync(join(fixture.docs, 'design', '.DS_Store'), 'x');
+    assert.doesNotThrow(() => assertPlanApprovalCurrent(progress, fixture.docs));
+    if (change === 'draft') writeFileSync(join(fixture.docs, 'design', 'B', 'draft.html'), '<!doctype html><title>B v2</title>');
+    if (change === 'choice') writeUiPlan(fixture.docs, { choice: 'A' });
+    if (change === 'added') writeDraft(fixture.docs, 'C');
+    assert.throws(() => assertPlanApprovalCurrent(progress, fixture.docs), /changed after Gateway A/, change);
+  }
+});
+
+test('a plan touching view files must declare a UI change or say why users see none', () => {
+  const fixture = createFeature({ id: '33', state: 'PLAN_PENDING_HUMAN' });
+  const approve = () => approveFeatureGate({ cwd: fixture.root, featureId: '33', gate: 'plan', approver: 'Owner' });
+  writeUiPlan(fixture.docs, { ui: 'no', current: null });
+  assert.throws(approve, /ui_change is no but tasks touch view files \(web\/src\/pages\/Auth\.vue\)/);
+  writeUiPlan(fixture.docs, { ui: 'no', current: null, paths: 'api/src/AuthService.java' });
+  markPlanReviewed(fixture);
+  approve();
+  assert.equal(readProgressV2(fixture.progressFile).state, 'PLAN_APPROVED');
+
+  const reasoned = createFeature({ id: '34', state: 'PLAN_PENDING_HUMAN' });
+  writeUiPlan(reasoned.docs, { ui: 'no', current: null, extra: ['- ui_change_reason: only the request payload changes'] });
+  markPlanReviewed(reasoned);
+  approveFeatureGate({ cwd: reasoned.root, featureId: '34', gate: 'plan', approver: 'Owner' });
+  assert.equal(readProgressV2(reasoned.progressFile).state, 'PLAN_APPROVED');
 });

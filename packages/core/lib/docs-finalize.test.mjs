@@ -15,7 +15,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 const git = (repo, args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const configure = (repo) => { git(repo, ['config', 'user.name', 'Docs Test']); git(repo, ['config', 'user.email', 'docs@example.com']); };
 
-function createReleasedTask({ mode = 'lean', driver = false, stray = false } = {}) {
+function createReleasedTask({ mode = 'lean', driver = false, stray = false, design = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cc-nexs-docs-finalize-'));
   roots.push(root);
   mkdirSync(join(root, '.cc-nexs'), { recursive: true });
@@ -58,6 +58,11 @@ function createReleasedTask({ mode = 'lean', driver = false, stray = false } = {
     for (const name of ['requirements.md', 'plan.md', 'progress.md']) writeFileSync(join(docs, name), `# ${name}\n`);
     writeFileSync(join(docs, 'config.json'), '{}\n');
     if (stray) writeFileSync(join(docs, 'scratch.html'), 'not archived\n');
+    if (design) {
+      mkdirSync(join(docs, 'design', 'B'), { recursive: true });
+      writeFileSync(join(docs, 'design', 'current-desktop.png'), 'png');
+      writeFileSync(join(docs, 'design', 'B', 'draft.html'), '<!doctype html>\n');
+    }
     progressFile = join(docs, 'progress.json');
   }
   writeProgressV2(progressFile, progress);
@@ -103,6 +108,13 @@ test('finalize-docs archives the five Lean files with intact release evidence an
   assert.equal(git(task.repo, ['ls-remote', '--heads', 'origin', `refs/heads/${task.branch}`]), '');
   git(task.repo, ['pull', '-q', 'origin', 'main']);
   assert.equal(finalizeDocs({ cwd: task.root, featureId: '07', progressPath: join(task.repo, 'doc', '07.demo', 'progress.json') }).alreadyFinalized, true);
+});
+
+test('finalize-docs archives the UI drafts bound at Gateway A with the plan', () => {
+  const task = createReleasedTask({ design: true });
+  assert.equal(finalizeDocs({ cwd: task.root, featureId: '07', progressPath: task.progressFile }).status, 'merged');
+  const archived = git(task.repo, ['ls-tree', '-r', '--name-only', 'origin/main', 'doc/07.demo/design/']).split('\n').sort();
+  assert.deepEqual(archived, ['doc/07.demo/design/B/draft.html', 'doc/07.demo/design/current-desktop.png']);
 });
 
 test('finalize-docs goes through the MR driver from the docs feature branch and resumes after merge', () => {

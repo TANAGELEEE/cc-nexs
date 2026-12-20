@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -147,4 +148,21 @@ test('ACs need a task and at least one planned evidence source, with both gates 
   assert.throws(() => check('| LV-001 | AC-001, AC-002 |'), /real environment/);
   assert.throws(() => check('| TV-001 | AC-001, AC-002 |'), /needs local/);
   assert.throws(() => check(local, '| TV-001 | AC-003 | AC-002 in prose |'), /local or test check: AC-002.*not in requirements.md: AC-003/);
+});
+
+test('a plan without design/ keeps the pre-existing approval hash', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cc-nexs-plan-contract-'));
+  try {
+    writeFileSync(join(root, 'requirements.md'), '# Requirements\n');
+    writeFileSync(join(root, 'plan.md'), plan('low', 'fast-track'));
+    const binding = planApprovalBinding(root);
+    const scope = plan('low', 'fast-track').split('<!-- APPROVAL-SCOPE START -->')[1].split('<!-- APPROVAL-SCOPE END -->')[0].trimEnd() + '\n';
+    assert.equal(binding.combined_sha256, createHash('sha256').update(`# Requirements\n\n${scope}`).digest('hex'));
+    assert.equal(binding.design, undefined);
+    mkdirSync(join(root, 'design'));
+    writeFileSync(join(root, 'design', 'notes.txt'), 'draft');
+    assert.notEqual(planApprovalBinding(root).combined_sha256, binding.combined_sha256);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

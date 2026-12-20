@@ -143,7 +143,7 @@ function validatePlanReview() {
     if (/- (?:结论：待执行|結論：待執行|Conclusion: (?:To be executed|Pending execution))/.test(read(file))) {
       fail(`${file}: an optional code Review must not default to pending`);
     }
-    mustContain(file, scope, ['T-001', 'LV-001', 'TV-001', 'risk_tier:', 'delivery_lane:', 'test_delivery.']);
+    mustContain(file, scope, ['T-001', 'LV-001', 'TV-001', 'risk_tier:', 'delivery_lane:', 'test_delivery.', 'ui_change:', 'design_current:', 'design_choice:']);
     check(join(dir, 'hotfix/progress.md'), ['cc-nexs next', 'P0/P1', 'review.policy: always', 'Gateway B', 'revise-hotfix'],
       [/P3 (?:likewise|同样|同樣)/]);
     const bug = join(dir, 'hotfix/hotfix.md');

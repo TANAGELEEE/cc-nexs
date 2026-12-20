@@ -423,7 +423,8 @@ function generatePiResources() {
       name: role,
       tools,
       addendum: PI_VERIFIER_ROLES.has(role) ? PI_EGO_LITE_VERIFIER_ADDENDUM : '',
-      skills: PI_VERIFIER_ROLES.has(role) ? ['ego-browser'] : [],
+      // The Planner captures current-state and draft screenshots for UI changes.
+      skills: PI_VERIFIER_ROLES.has(role) || role === 'lean-planner' ? ['ego-browser'] : [],
       descriptionSuffix: PI_VERIFIER_ROLES.has(role) ? ' Preferred ego lite provider.' : '',
     }];
     if (PI_VERIFIER_ROLES.has(role)) {

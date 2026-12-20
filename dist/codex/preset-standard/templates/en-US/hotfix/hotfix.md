@@ -48,6 +48,7 @@ P0/P1 require an independent review before test; P2/P3 are gated by test verific
 - BUG repro：
 - affected AC / P0/P1：
 - smoke test：
+- UI screenshots (only for a layout or interaction change): current / after, without accounts, passwords or keys
 - conclusion：
 - environment limitations and unverified items：
 ## Gateway B Change Request

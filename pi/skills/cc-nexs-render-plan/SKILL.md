@@ -1,6 +1,6 @@
 ---
 name: cc-nexs-render-plan
-description: "Invoke only through /cc-nexs:render-plan or /skill:cc-nexs-render-plan. Render the Lean plan Markdown as a human-friendly temporary HTML page."
+description: "Invoke only through /cc-nexs:render-plan or /skill:cc-nexs-render-plan. Render the Lean plan summary and UI drafts as a temporary HTML page for the human at Gateway A."
 disable-model-invocation: true
 ---
 
